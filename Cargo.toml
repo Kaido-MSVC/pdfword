@@ -1,8 +1,8 @@
 [package]
 name = "pdfword"
-version = "0.1.3"
+version = "1.0.0"
 edition = "2024"
-description = "PDF 轉 Word（DOCX）批次轉換工具"
+description = "PDF 轉 DOCX 與 ODT 批次轉換工具"
 license = "MIT"
 publish = false
 
@@ -14,7 +14,9 @@ rayon = "=1.12.0"
 rfd = "=0.18.0"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
+quick-xml = "0.41"
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
 # MoveFileExW（不覆寫的檔案提交）；沿用相依樹中已有的版本
 [target.'cfg(windows)'.dependencies]

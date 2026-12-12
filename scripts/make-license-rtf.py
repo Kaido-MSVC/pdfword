@@ -1,17 +1,16 @@
-"""產生 installer/license.rtf（MSI 安裝精靈的授權頁）。中文以 RTF Unicode 跳脫寫入。"""
+"""產生英文 MSI 授權頁，保留專案原有授權條文與第三方聲明。"""
 import os
 
-TEXT = """PDF 轉 Word
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-本程式供個人使用及分享，按「現狀」提供，不附任何明示或默示的擔保。
+TEXT = """pdfword
 
-本程式使用下列第三方元件，各依其授權條款使用：
+The following MIT License applies to the pdfword project code.
 
-• Slint 1.18.1 — Slint Royalty-free License 2.0（程式「說明 → 關於」顯示 AboutSlint）
-• PDFium（chromium/8125）— BSD-3-Clause / Apache-2.0，內含 FreeType（FTL）、libjpeg-turbo、OpenJPEG、lcms2、zlib、libpng、ICU、HarfBuzz 等寬鬆授權元件
-• pdfium-render、docx-rs、rayon、rfd、image、serde 等 Rust 套件 — MIT / Apache-2.0 等寬鬆授權
+{project_license}
 
-所有第三方授權條文的完整內容，安裝後位於程式資料夾的 licenses 子資料夾。"""
+Third-party software is subject to its own license terms. This package includes Slint 1.18.1 under the Slint Royalty-free License 2.0, PDFium ({pdfium_version}), and Rust libraries.
+Their license terms and copyright notices are supplied in the licenses directory."""
 
 
 def esc(s):
@@ -29,7 +28,13 @@ def esc(s):
     return ''.join(out)
 
 
-rtf = '{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Microsoft JhengHei;}}\\f0\\fs18\n' + esc(TEXT) + '\\par\n}'
-path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'installer', 'license.rtf')
+with open(os.path.join(ROOT, 'LICENSE'), encoding='utf-8') as file:
+    project_license = file.read().strip()
+with open(os.path.join(ROOT, 'vendor', 'pdfium', 'VERSION'), encoding='ascii') as file:
+    version = dict(line.strip().split('=', 1) for line in file if '=' in line)
+pdfium_version = '.'.join(version[part] for part in ('MAJOR', 'MINOR', 'BUILD', 'PATCH'))
+text = TEXT.format(project_license=project_license, pdfium_version=pdfium_version)
+rtf = '{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Segoe UI;}}\\f0\\fs18\n' + esc(text) + '\\par\n}'
+path = os.path.join(ROOT, 'installer', 'license.rtf')
 with open(path, 'w', encoding='ascii') as f:
     f.write(rtf)

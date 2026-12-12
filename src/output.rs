@@ -21,6 +21,36 @@ pub enum Conflict {
     Skip,
 }
 
+/// 轉換核心會依實際副檔名選擇寫出端。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    #[default]
+    Docx,
+    Odt,
+}
+
+impl Format {
+    /// 支援的檔案副檔名。
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("docx") {
+            Some(Self::Docx)
+        } else if extension.eq_ignore_ascii_case("odt") {
+            Some(Self::Odt)
+        } else {
+            None
+        }
+    }
+
+    /// 用於批次命名的副檔名。
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Docx => "docx",
+            Self::Odt => "odt",
+        }
+    }
+}
+
 /// 規劃好的輸出目標
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -28,6 +58,7 @@ pub struct Target {
     dir: PathBuf,
     stem: String,
     conflict: Conflict,
+    format: Format,
     /// 允許取代既有檔案（僅覆寫模式且為原始檔名）
     replace: bool,
 }
@@ -37,7 +68,7 @@ impl Target {
     pub fn exact(path: &Path, conflict: Conflict) -> Target {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
-        Target { path: path.to_path_buf(), dir, stem, conflict, replace: conflict == Conflict::Overwrite }
+        Target { path: path.to_path_buf(), dir, stem, conflict, format: Format::from_path(path).unwrap_or_default(), replace: conflict == Conflict::Overwrite }
     }
 }
 
@@ -58,11 +89,11 @@ impl Reservations {
     }
 
     /// 取得第一個未被預留且不存在的序號名稱並預留
-    fn next_numbered(&self, dir: &Path, stem: &str, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
+    fn next_numbered(&self, dir: &Path, stem: &str, format: Format, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
         let mut set = self.lock();
         let mut n = 1u32;
         loop {
-            let c = dir.join(format!("{stem} ({n}).docx"));
+            let c = dir.join(format!("{stem} ({n}).{}", format.extension()));
             if !set.contains(&key(&c)) && !exists(&c) {
                 set.insert(key(&c));
                 return c;
@@ -81,12 +112,24 @@ pub fn plan_outputs(
     res: &Reservations,
     exists: impl Fn(&Path) -> bool,
 ) -> Vec<Result<Target, PathBuf>> {
+    plan_outputs_for(inputs, out_dir, conflict, Format::Docx, res, exists)
+}
+
+/// 依指定格式規劃批次輸出及序號。
+pub fn plan_outputs_for(
+    inputs: &[PathBuf],
+    out_dir: Option<&Path>,
+    conflict: Conflict,
+    format: Format,
+    res: &Reservations,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<Result<Target, PathBuf>> {
     inputs
         .iter()
         .map(|input| {
             let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
             let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
-            let base = dir.join(format!("{stem}.docx"));
+            let base = dir.join(format!("{stem}.{}", format.extension()));
             let base_exists = exists(&base);
             if conflict == Conflict::Skip && base_exists {
                 return Err(base);
@@ -102,9 +145,9 @@ pub fn plan_outputs(
             let (path, replace) = if base_free {
                 (base, conflict == Conflict::Overwrite)
             } else {
-                (res.next_numbered(&dir, &stem, &exists), false)
+                (res.next_numbered(&dir, &stem, format, &exists), false)
             };
-            Ok(Target { path, dir, stem, conflict, replace })
+            Ok(Target { path, dir, stem, conflict, format, replace })
         })
         .collect()
 }
@@ -227,7 +270,7 @@ pub fn commit(tmp: TempFile, target: &Target, res: &Reservations, exists: impl F
                     // tmp 在此被丟棄並刪除
                     return Ok(Committed::Skipped(dest));
                 }
-                dest = res.next_numbered(&target.dir, &target.stem, &exists);
+                dest = res.next_numbered(&target.dir, &target.stem, target.format, &exists);
             }
             Err(e) => return Err(e),
         }

@@ -72,6 +72,7 @@ export component AppWindow inherits Window {
     in-out property <int> selected-index: -1;
     in-out property <string> output-dir: "";
     in-out property <int> conflict-mode: 0;
+    in-out property <int> output-mode: 0;
     in-out property <int> threads: 4;
     in property <int> max-threads: 8;
     in-out property <int> theme: 0;
@@ -159,7 +160,7 @@ export component AppWindow inherits Window {
                 spacing: 6px;
                 Text { text: "⬇"; font-size: 34px; horizontal-alignment: center; color: Palette.foreground.transparentize(0.6); }
                 Text { text: "將 PDF 檔案或資料夾拖放到這裡"; font-size: 16px; horizontal-alignment: center; color: Palette.foreground.transparentize(0.3); }
-                Text { text: "支援批次轉換，輸出可編輯的 Word（DOCX）檔"; horizontal-alignment: center; color: Palette.foreground.transparentize(0.5); }
+                Text { text: "支援批次轉換，輸出可編輯的 DOCX 或 ODT"; horizontal-alignment: center; color: Palette.foreground.transparentize(0.5); }
             }
 
             ListView {
@@ -187,8 +188,18 @@ export component AppWindow inherits Window {
 
         HorizontalLayout {
             spacing: 8px;
+            Text { text: "輸出格式："; vertical-alignment: center; }
+            ComboBox {
+                accessible-label: "輸出格式";
+                width: 173px;
+                enabled: !running;
+                model: ["DOCX（相容）", "DOCX（結構重建）", "ODT"];
+                current-index <=> output-mode;
+                selected => { settings-changed(); }
+            }
             Text { text: "同名檔案："; vertical-alignment: center; }
             ComboBox {
+                accessible-label: "同名檔案";
                 width: 150px;
                 enabled: !running;
                 model: ["自動加序號", "覆寫", "略過"];
@@ -209,6 +220,12 @@ export component AppWindow inherits Window {
             Rectangle { horizontal-stretch: 1; }
         }
 
+        Text {
+            text: output-mode == 2 ? "ODT 可編輯，字型、換行及分頁可能隨文書軟體而變動。"
+                : output-mode == 1 ? "重建已確認的文件結構，其餘內容使用相容版面。"
+                : "相容 DOCX 採用既有版面與分頁策略。";
+            wrap: word-wrap;
+        }
         ProgressIndicator { height: 8px; progress: total-progress; indeterminate: scanning; }
 
         if settings-error != "": Text {
@@ -263,7 +280,7 @@ export component AppWindow inherits Window {
 
             VerticalBox {
                 Text { text: "PDF 轉 Word"; font-size: 20px; font-weight: 700; }
-                Text { text: "版本 " + version + "　·　PDF 批次轉換為可編輯的 DOCX"; color: Palette.foreground.transparentize(0.3); }
+                Text { text: "版本 " + version + "　·　PDF 批次轉換為可編輯的 DOCX 或 ODT"; color: Palette.foreground.transparentize(0.3); }
                 AboutSlint { height: 130px; }
                 Text { text: "第三方元件與授權："; font-weight: 600; }
                 ScrollView {

@@ -14,48 +14,60 @@ $Name = "pdfword-$Version"
 $Dist = Join-Path $Root 'dist'
 $AppDir = Join-Path $Dist $Name
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+$Zip = Join-Path $Dist "$Name-portable-x64.zip"
+$Msi = Join-Path $Dist "$Name-x64.msi"
+$Sums = Join-Path $Dist "$Name-SHA256SUMS.txt"
+foreach ($path in $AppDir, $Zip, $Msi, $Sums) {
+    if (Test-Path -LiteralPath $path) { throw "候選路徑已存在：$path" }
+}
 
 Step "PDFium"
 & (Join-Path $PSScriptRoot 'fetch-pdfium.ps1')
 
 if (-not $SkipTests) {
     Step "測試"
-    cargo test --release --locked; Check 'cargo test'
+    cargo test --release --locked --offline; Check 'cargo test'
 }
 
 Step "建置 release（lld-link）"
-cargo build --release --locked; Check 'cargo build'
+cargo build --release --locked --offline --bins; Check 'cargo build'
 
 Step "第三方授權聲明"
 python -I (Join-Path $PSScriptRoot 'gen-notices.py'); Check 'gen-notices.py'
 python -I (Join-Path $PSScriptRoot 'make-license-rtf.py'); Check 'make-license-rtf.py'
 
 Step "整理程式資料夾 $AppDir"
-if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
 New-Item -ItemType Directory -Force (Join-Path $AppDir 'licenses\pdfium') | Out-Null
 Copy-Item (Join-Path $TargetDir 'release\pdfword.exe') $AppDir
+Copy-Item (Join-Path $TargetDir 'release\pdfword-cli.exe') $AppDir
 Copy-Item vendor\pdfium\pdfium.dll $AppDir
 Copy-Item LICENSE $AppDir
 Copy-Item licenses\THIRD-PARTY-NOTICES.txt (Join-Path $AppDir 'licenses')
 Copy-Item vendor\pdfium\LICENSE (Join-Path $AppDir 'licenses\pdfium\pdfium-binaries-LICENSE.txt')
+Copy-Item vendor\pdfium\VERSION (Join-Path $AppDir 'licenses\pdfium')
 Copy-Item vendor\pdfium\licenses\* (Join-Path $AppDir 'licenses\pdfium')
-Copy-Item docs\使用說明.txt $AppDir
+Copy-Item docs\使用說明.txt (Join-Path $AppDir 'USER-GUIDE.txt')
+Copy-Item README.md, CHANGELOG.md $AppDir
 
 # 確認執行檔不依賴 VC++ 執行階段
-$imports = & 'C:\Program Files\LLVM\bin\llvm-readobj.exe' --coff-imports (Join-Path $AppDir 'pdfword.exe') | Select-String 'Name: ' | ForEach-Object { $_.Line.Trim() }
-if ($imports -match 'VCRUNTIME|MSVCP|ucrtbase') { throw "pdfword.exe 依賴 VC++ 執行階段：$($imports -join ', ')" }
+foreach ($binary in 'pdfword.exe', 'pdfword-cli.exe', 'pdfium.dll') {
+    $imports = & 'C:\Program Files\LLVM\bin\llvm-readobj.exe' --coff-imports (Join-Path $AppDir $binary)
+    Check "檢查 $binary 匯入"
+    $libraries = $imports | Select-String '^\s+Name: .+\.dll$'
+    if ($libraries -match 'VCRUNTIME|MSVCP|ucrtbase') { throw "$binary 依賴 VC++ 執行階段：$($libraries -join ', ')" }
+}
 
 Step "Portable zip"
-$Zip = Join-Path $Dist "$Name-portable-x64.zip"
-if (Test-Path $Zip) { Remove-Item $Zip }
 Compress-Archive -Path $AppDir -DestinationPath $Zip
 
 Step "MSI（WiX 7）"
-$Msi = Join-Path $Dist "$Name-x64.msi"
-wix build installer\pdfword.wxs -arch x64 -ext WixToolset.UI.wixext -culture zh-TW -acceptEula wix7 `
+wix build installer\pdfword.wxs -arch x64 -ext WixToolset.UI.wixext -culture en-US -acceptEula wix7 `
     -d "Version=$Version" -d "AppDir=$AppDir" -o $Msi
 Check 'wix build'
 Remove-Item (Join-Path $Dist "$Name-x64.wixpdb") -ErrorAction SilentlyContinue
+Get-Item $Zip, $Msi | ForEach-Object {
+    '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+} | Set-Content -LiteralPath $Sums -Encoding ascii
 
 Step "完成"
 Get-ChildItem $Zip, $Msi | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } | Format-Table -AutoSize

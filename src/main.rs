@@ -1,18 +1,29 @@
 #![windows_subsystem = "windows"]
 
-use pdfword::job::{self, Conflict, Event, JobHandle, Status};
-use pdfword::settings::Settings;
-use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use pdfword::convert::ConversionMode;
+use pdfword::job::{self, Conflict, Event, JobHandle, OutputOptions, Status};
+use pdfword::output::Format;
 use pdfword::scan;
-use std::cell::RefCell;
+use pdfword::settings::Settings;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-slint::include_modules!();
+#[expect(
+    clippy::as_conversions,
+    clippy::clone_on_ref_ptr,
+    unreachable_pub,
+    reason = "Slint 產生的轉型及參考計數程式碼"
+)]
+mod generated_ui {
+    slint::include_modules!();
+}
+use generated_ui::{AppWindow, FileRow};
 
 const LICENSES: &str = "\
 Slint 1.18.1 — Slint Royalty-free License 2.0
@@ -26,6 +37,7 @@ rayon 1.12.0 — MIT / Apache-2.0
 rfd 0.18.0 — MIT
 image 0.25 — MIT / Apache-2.0
 serde、serde_json — MIT / Apache-2.0
+zip 8.6.0、quick-xml 0.41.0 — MIT
 
 完整授權條文請見程式目錄下的 licenses 資料夾。";
 
@@ -43,6 +55,7 @@ struct App {
     scan: RefCell<Option<Arc<AtomicBool>>>,
     /// 最近一筆實際寫出的輸出檔（開啟輸出資料夾用）
     last_output: RefCell<Option<PathBuf>>,
+    last_mode: Cell<Option<i32>>,
 }
 
 thread_local! {
@@ -58,13 +71,19 @@ fn try_app() -> Option<Rc<App>> {
     APP.with(|a| a.borrow().clone())
 }
 
-fn pdfium_dir() -> PathBuf {
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+fn pdfium_dir() -> Result<PathBuf, String> {
+    let exe_dir = std::env::current_exe()
+        .map_err(|error| format!("無法確認程式位置：{error}"))?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "無法確認程式資料夾".to_owned())?;
     #[cfg(debug_assertions)]
     if !exe_dir.join("pdfium.dll").exists() {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor").join("pdfium");
+        return Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("vendor")
+            .join("pdfium"));
     }
-    exe_dir
+    Ok(exe_dir)
 }
 
 impl App {
@@ -90,7 +109,10 @@ impl App {
             let progress_weak = weak.clone();
             let r = scan::scan(items, &cancel, move |found, dirs| {
                 let _ = progress_weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_status(format!("正在掃描資料夾…已檢查 {dirs} 個資料夾，找到 {found} 個 PDF").into());
+                    ui.set_status(
+                        format!("正在掃描資料夾…已檢查 {dirs} 個資料夾，找到 {found} 個 PDF")
+                            .into(),
+                    );
                 });
             });
             let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -115,14 +137,25 @@ impl App {
         let mut added = 0;
         {
             let mut paths = self.paths.borrow_mut();
-            let mut known: HashSet<String> = paths.iter().map(|q| q.to_string_lossy().to_lowercase()).collect();
+            let mut known: HashSet<String> = paths
+                .iter()
+                .map(|q| q.to_string_lossy().to_lowercase())
+                .collect();
             for p in found {
                 if !known.insert(p.to_string_lossy().to_lowercase()) {
                     continue;
                 }
                 self.rows.push(FileRow {
-                    name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
-                    folder: p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into(),
+                    name: p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .into(),
+                    folder: p
+                        .parent()
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .into(),
                     status: "等待轉換".into(),
                     progress: 0.0,
                     state: 0,
@@ -178,6 +211,7 @@ impl App {
         self.update_settings(|s| {
             s.theme = ui.get_theme();
             s.conflict = ui.get_conflict_mode();
+            s.output_mode = ui.get_output_mode();
             s.threads = ui.get_threads();
         });
     }
@@ -216,10 +250,12 @@ impl App {
     }
 
     fn start(&self) {
-        let todo: Vec<usize> = (0..self.rows.row_count())
-            .filter(|&i| self.rows.row_data(i).is_some_and(|r| r.state != 2))
-            .collect();
         let ui = self.ui();
+        let selection = ui.get_output_mode();
+        let changed = self.last_mode.get() != Some(selection);
+        let todo: Vec<usize> = (0..self.rows.row_count())
+            .filter(|&i| changed || self.rows.row_data(i).is_some_and(|r| r.state != 2))
+            .collect();
         if todo.is_empty() {
             ui.set_status("清單中的檔案都已轉換完成。".into());
             return;
@@ -231,7 +267,10 @@ impl App {
                 r.status = "等待轉換".into();
             });
         }
-        let inputs: Vec<PathBuf> = todo.iter().map(|&i| self.paths.borrow()[i].clone()).collect();
+        let inputs: Vec<PathBuf> = todo
+            .iter()
+            .map(|&i| self.paths.borrow()[i].clone())
+            .collect();
         *self.batch.borrow_mut() = todo;
         let s = self.settings.borrow().clone();
         let conflict = match ui.get_conflict_mode() {
@@ -244,9 +283,28 @@ impl App {
         ui.set_status(format!("正在轉換 {} 個檔案…", inputs.len()).into());
 
         let weak = self.ui.clone();
-        let handle = job::start(inputs, s.output_dir.clone(), conflict, ui.get_threads().max(1) as usize, move |e| {
-            let _ = weak.upgrade_in_event_loop(move |_| app().on_event(e));
-        });
+        let options = match selection {
+            1 => OutputOptions {
+                format: Format::Docx,
+                mode: ConversionMode::Analyzer,
+            },
+            2 => OutputOptions {
+                format: Format::Odt,
+                mode: ConversionMode::Analyzer,
+            },
+            _ => OutputOptions::default(),
+        };
+        self.last_mode.set(Some(selection));
+        let handle = job::start_with_options(
+            inputs,
+            s.output_dir.clone(),
+            conflict,
+            ui.get_threads().max(1) as usize,
+            options,
+            move |e| {
+                let _ = weak.upgrade_in_event_loop(move |_| app().on_event(e));
+            },
+        );
         *self.job.borrow_mut() = Some(handle);
     }
 
@@ -273,16 +331,31 @@ impl App {
             Event::Finished(k, st) => {
                 let Some(i) = row(k) else { return };
                 let (state, text, output) = match st {
-                    Status::Done { output, pages, no_text } => {
-                        let name = output.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    Status::Done {
+                        output,
+                        pages,
+                        no_text,
+                        fallback_pages,
+                        partial_pages,
+                    } => {
+                        let name = output
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         let text = if no_text {
                             format!("完成（無文字層，未做 OCR）→ {name}")
+                        } else if partial_pages > 0 {
+                            format!("完成 {pages} 頁（局部結構 {partial_pages} 頁、相容版面 {fallback_pages} 頁）→ {name}")
+                        } else if fallback_pages > 0 {
+                            format!("完成 {pages} 頁（相容版面 {fallback_pages} 頁）→ {name}")
                         } else {
                             format!("完成 {pages} 頁 → {name}")
                         };
                         (2, text, Some(output))
                     }
-                    Status::Skipped { output } => (4, "略過（輸出檔已存在）".to_string(), Some(output)),
+                    Status::Skipped { output } => {
+                        (4, "略過（輸出檔已存在）".to_string(), Some(output))
+                    }
                     Status::Failed(msg) => (3, format!("失敗：{msg}"), None),
                     Status::Cancelled => (5, "已取消".to_string(), None),
                 };
@@ -300,7 +373,13 @@ impl App {
                 *self.job.borrow_mut() = None;
                 let ui = self.ui();
                 ui.set_running(false);
-                let states: Vec<i32> = self.batch.borrow().iter().filter_map(|&i| self.rows.row_data(i)).map(|r| r.state).collect();
+                let states: Vec<i32> = self
+                    .batch
+                    .borrow()
+                    .iter()
+                    .filter_map(|&i| self.rows.row_data(i))
+                    .map(|r| r.state)
+                    .collect();
                 let count = |s: i32| states.iter().filter(|&&x| x == s).count();
                 let mut msg = format!("完成 {} 個", count(2));
                 if count(3) > 0 {
@@ -327,17 +406,24 @@ impl App {
     /// 開啟實際輸出檔所在的資料夾（不是目前的設定）：優先選取的列，其次最近一筆完成的輸出
     fn open_output_folder(&self) {
         let outputs = self.outputs.borrow();
-        let selected = usize::try_from(self.ui().get_selected_index()).ok().and_then(|i| outputs.get(i).cloned().flatten());
-        let target = selected.or_else(|| self.last_output.borrow().clone()).or_else(|| outputs.iter().rev().flatten().next().cloned());
+        let selected = usize::try_from(self.ui().get_selected_index())
+            .ok()
+            .and_then(|i| outputs.get(i).cloned().flatten());
+        let target = selected
+            .or_else(|| self.last_output.borrow().clone())
+            .or_else(|| outputs.iter().rev().flatten().next().cloned());
         let Some(file) = target else { return };
         if file.exists() {
             // 開啟資料夾並選取該檔；Windows 路徑不會含引號，可直接包起來
             use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
+            let _ = std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", file.display()))
+                .spawn();
         } else if let Some(dir) = file.parent().filter(|d| d.is_dir()) {
             let _ = std::process::Command::new("explorer").arg(dir).spawn();
         } else {
-            self.ui().set_status("找不到輸出檔所在的資料夾，可能已被移動或刪除。".into());
+            self.ui()
+                .set_status("找不到輸出檔所在的資料夾，可能已被移動或刪除。".into());
         }
     }
 }
@@ -362,12 +448,23 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_theme(settings.theme);
     ui.invoke_apply_theme();
     ui.set_conflict_mode(settings.conflict.clamp(0, 2));
-    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16) as i32;
+    ui.set_output_mode(settings.output_mode.clamp(0, 2));
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 16) as i32;
     ui.set_max_threads(cpus);
     ui.set_threads(settings.threads.clamp(1, cpus));
-    ui.set_output_dir(settings.output_dir.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into());
+    ui.set_output_dir(
+        settings
+            .output_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into(),
+    );
 
-    if let Err(e) = pdfword::extract::init(&pdfium_dir()) {
+    if let Err(e) = pdfium_dir().and_then(|dir| pdfword::extract::init(&dir)) {
         ui.set_ready(false);
         ui.set_status(format!("{e}。請確認 pdfium.dll 與程式放在同一個資料夾。").into());
     }
@@ -383,6 +480,7 @@ fn main() -> Result<(), slint::PlatformError> {
         quit_when_done: RefCell::new(false),
         scan: RefCell::default(),
         last_output: RefCell::default(),
+        last_mode: Cell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(state));
 
@@ -392,101 +490,8 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::Timer::single_shot(std::time::Duration::ZERO, move || app().add_paths(args));
     }
 
-    ui.on_add_files(|| {
-        let a = app();
-        let mut dlg = rfd::FileDialog::new().set_title("選擇 PDF 檔案").add_filter("PDF 檔案", &["pdf", "PDF"]);
-        if let Some(d) = &a.settings.borrow().last_input_dir {
-            dlg = dlg.set_directory(d);
-        }
-        if let Some(files) = dlg.pick_files() {
-            if let Some(dir) = files.first().and_then(|f| f.parent()) {
-                a.update_settings(|s| s.last_input_dir = Some(dir.to_path_buf()));
-            }
-            a.add_paths(files);
-        }
-    });
-    ui.on_add_folder(|| {
-        let a = app();
-        let mut dlg = rfd::FileDialog::new().set_title("選擇包含 PDF 的資料夾");
-        if let Some(d) = &a.settings.borrow().last_input_dir {
-            dlg = dlg.set_directory(d);
-        }
-        if let Some(dir) = dlg.pick_folder() {
-            a.update_settings(|s| s.last_input_dir = Some(dir.clone()));
-            a.add_paths([dir]);
-        }
-    });
-    ui.on_remove_selected(|| {
-        let a = app();
-        let i = a.ui().get_selected_index();
-        if i >= 0 {
-            a.remove(i as usize);
-        }
-    });
-    ui.on_clear_list(|| app().clear());
-    ui.on_choose_output(|| {
-        let a = app();
-        let mut dlg = rfd::FileDialog::new().set_title("選擇輸出資料夾");
-        let current = a.settings.borrow().output_dir.clone().or_else(|| a.settings.borrow().last_input_dir.clone());
-        if let Some(d) = current {
-            dlg = dlg.set_directory(d);
-        }
-        if let Some(dir) = dlg.pick_folder() {
-            a.ui().set_output_dir(dir.to_string_lossy().into_owned().into());
-            a.update_settings(|s| s.output_dir = Some(dir));
-        }
-    });
-    ui.on_reset_output(|| {
-        let a = app();
-        a.ui().set_output_dir(SharedString::new());
-        a.update_settings(|s| s.output_dir = None);
-    });
-    ui.on_start(|| app().start());
-    ui.on_cancel(|| {
-        let a = app();
-        if let Some(j) = a.job.borrow().as_ref() {
-            j.cancel();
-            a.ui().set_status("正在取消…".into());
-        }
-    });
-    ui.on_cancel_scan(|| app().cancel_scan());
-    ui.on_open_output(|| app().open_output_folder());
-    ui.on_open_file(|i| {
-        let a = app();
-        let out = a.outputs.borrow().get(i as usize).cloned().flatten();
-        let target = out.filter(|p| p.exists()).or_else(|| a.paths.borrow().get(i as usize).cloned());
-        if let Some(p) = target {
-            let _ = std::process::Command::new("explorer").arg(p).spawn();
-        }
-    });
-    ui.on_settings_changed(|| {
-        let a = app();
-        a.save_settings_from_ui();
-        apply_titlebar_theme(&a.ui());
-    });
-    ui.on_quit(|| {
-        let a = app();
-        if a.job.borrow().is_some() {
-            a.ui().window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
-        } else {
-            let _ = slint::quit_event_loop();
-        }
-    });
-
-    // 轉換中關閉視窗：先取消，等工作結束再離開，避免留下暫存檔
-    ui.window().on_close_requested(|| {
-        let a = app();
-        if let Some(c) = a.scan.borrow().as_ref() {
-            c.store(true, Ordering::Relaxed);
-        }
-        if let Some(j) = a.job.borrow().as_ref() {
-            j.cancel();
-            *a.quit_when_done.borrow_mut() = true;
-            a.ui().set_status("正在取消，完成後會自動關閉…".into());
-            return CloseRequestResponse::KeepWindowShown;
-        }
-        CloseRequestResponse::HideWindow
-    });
+    bind_file_actions(&ui);
+    bind_conversion_actions(&ui);
 
     ui.show()?;
     apply_titlebar_theme(&ui);
@@ -521,4 +526,117 @@ fn main() -> Result<(), slint::PlatformError> {
     slint::run_event_loop()?;
     APP.with(|a| *a.borrow_mut() = None);
     Ok(())
+}
+
+fn bind_file_actions(ui: &AppWindow) {
+    ui.on_add_files(|| {
+        let a = app();
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("選擇 PDF 檔案")
+            .add_filter("PDF 檔案", &["pdf", "PDF"]);
+        if let Some(d) = &a.settings.borrow().last_input_dir {
+            dlg = dlg.set_directory(d);
+        }
+        if let Some(files) = dlg.pick_files() {
+            if let Some(dir) = files.first().and_then(|f| f.parent()) {
+                a.update_settings(|s| s.last_input_dir = Some(dir.to_path_buf()));
+            }
+            a.add_paths(files);
+        }
+    });
+    ui.on_add_folder(|| {
+        let a = app();
+        let mut dlg = rfd::FileDialog::new().set_title("選擇包含 PDF 的資料夾");
+        if let Some(d) = &a.settings.borrow().last_input_dir {
+            dlg = dlg.set_directory(d);
+        }
+        if let Some(dir) = dlg.pick_folder() {
+            a.update_settings(|s| s.last_input_dir = Some(dir.clone()));
+            a.add_paths([dir]);
+        }
+    });
+    ui.on_remove_selected(|| {
+        let a = app();
+        let i = a.ui().get_selected_index();
+        if i >= 0 {
+            a.remove(i as usize);
+        }
+    });
+    ui.on_clear_list(|| app().clear());
+    ui.on_choose_output(|| {
+        let a = app();
+        let mut dlg = rfd::FileDialog::new().set_title("選擇輸出資料夾");
+        let current = a
+            .settings
+            .borrow()
+            .output_dir
+            .clone()
+            .or_else(|| a.settings.borrow().last_input_dir.clone());
+        if let Some(d) = current {
+            dlg = dlg.set_directory(d);
+        }
+        if let Some(dir) = dlg.pick_folder() {
+            a.ui()
+                .set_output_dir(dir.to_string_lossy().into_owned().into());
+            a.update_settings(|s| s.output_dir = Some(dir));
+        }
+    });
+    ui.on_reset_output(|| {
+        let a = app();
+        a.ui().set_output_dir(SharedString::new());
+        a.update_settings(|s| s.output_dir = None);
+    });
+}
+
+fn bind_conversion_actions(ui: &AppWindow) {
+    ui.on_start(|| app().start());
+    ui.on_cancel(|| {
+        let a = app();
+        if let Some(j) = a.job.borrow().as_ref() {
+            j.cancel();
+            a.ui().set_status("正在取消…".into());
+        }
+    });
+    ui.on_cancel_scan(|| app().cancel_scan());
+    ui.on_open_output(|| app().open_output_folder());
+    ui.on_open_file(|i| {
+        let a = app();
+        let out = a.outputs.borrow().get(i as usize).cloned().flatten();
+        let target = out
+            .filter(|p| p.exists())
+            .or_else(|| a.paths.borrow().get(i as usize).cloned());
+        if let Some(p) = target {
+            let _ = std::process::Command::new("explorer").arg(p).spawn();
+        }
+    });
+    ui.on_settings_changed(|| {
+        let a = app();
+        a.save_settings_from_ui();
+        apply_titlebar_theme(&a.ui());
+    });
+    ui.on_quit(|| {
+        let a = app();
+        if a.job.borrow().is_some() {
+            a.ui()
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        } else {
+            let _ = slint::quit_event_loop();
+        }
+    });
+
+    // 轉換中關閉視窗：先取消，等工作結束再離開，避免留下暫存檔
+    ui.window().on_close_requested(|| {
+        let a = app();
+        if let Some(c) = a.scan.borrow().as_ref() {
+            c.store(true, Ordering::Relaxed);
+        }
+        if let Some(j) = a.job.borrow().as_ref() {
+            j.cancel();
+            *a.quit_when_done.borrow_mut() = true;
+            a.ui().set_status("正在取消，完成後會自動關閉…".into());
+            return CloseRequestResponse::KeepWindowShown;
+        }
+        CloseRequestResponse::HideWindow
+    });
 }

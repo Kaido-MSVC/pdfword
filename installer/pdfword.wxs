@@ -1,20 +1,21 @@
 <!--
   PDF 轉 Word 安裝程式（WiX Toolset 7）
   由 scripts\build.ps1 建置：
-    wix build installer\pdfword.wxs -arch x64 -ext WixToolset.UI.wixext -culture zh-TW -acceptEula wix7
+    wix build installer\pdfword.wxs -arch x64 -ext WixToolset.UI.wixext -culture en-US -acceptEula wix7
               -d Version=x.y.z -d AppDir=<dist 內的程式資料夾> -o dist\pdfword-x.y.z-x64.msi
+  WiXUI 選用 en-US 字串，產品語言保留 1028，供已發布的 v0.1.3 MSI 辨識新版。
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="PDF 轉 Word"
+  <Package Name="pdfword"
            Manufacturer="Kaido-MSVC"
            Version="$(Version)"
            UpgradeCode="b8378673-ea26-49a6-aaa0-8058415bc7d6"
            Scope="perMachine"
            Language="1028"
-           Codepage="950">
+           Codepage="1252">
 
-    <MajorUpgrade DowngradeErrorMessage="已安裝較新版本的 [ProductName]，安裝程式即將結束。" />
+    <MajorUpgrade IgnoreLanguage="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="AppIcon" SourceFile="$(sys.SOURCEFILEDIR)..\assets\icon.ico" />
@@ -23,7 +24,7 @@
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)license.rtf" />
 
-    <Feature Id="Main" Title="PDF 轉 Word" AllowAbsent="no">
+    <Feature Id="Main" Title="pdfword" AllowAbsent="no">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
@@ -31,7 +32,7 @@
 
   <Fragment>
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="PDF 轉 Word" />
+      <Directory Id="INSTALLFOLDER" Name="pdfword" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
   </Fragment>
@@ -45,8 +46,8 @@
   <Fragment>
     <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
       <Shortcut Id="AppShortcut"
-                Name="PDF 轉 Word"
-                Description="PDF 批次轉換為可編輯的 Word 文件"
+                Name="pdfword"
+                Description="Convert PDF files to editable DOCX or ODT documents"
                 Target="[INSTALLFOLDER]pdfword.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="AppIcon" />

@@ -15,12 +15,18 @@ pub fn init_pdfium(test: &str) -> bool {
     let dir = root().join("vendor").join("pdfium");
     let dll = dir.join("pdfium.dll");
     if !dll.exists() {
-        let msg = format!("找不到 {}，測試「{test}」沒有執行（請先執行 scripts/fetch-pdfium.ps1）", dll.display());
+        let msg = format!(
+            "找不到 {}，測試「{test}」沒有執行（請先執行 scripts/fetch-pdfium.ps1）",
+            dll.display()
+        );
         if std::env::var_os("PDFWORD_REQUIRE_PDFIUM").is_some() {
             panic!("{msg}");
         }
         // 直接寫入 stderr：eprintln! 會被測試框架攔截，通過的測試不會顯示
-        let _ = writeln!(std::io::stderr().lock(), "\n!!!!!!!! 警告：{msg} !!!!!!!!\n");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "\n!!!!!!!! 警告：{msg} !!!!!!!!\n"
+        );
         return false;
     }
     pdfword::extract::init(&dir).unwrap();

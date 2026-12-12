@@ -1,18 +1,22 @@
 # 下載固定版本的 PDFium（bblanchon/pdfium-binaries）到 vendor\pdfium，並驗證 SHA-256
-# 版本需與 pdfium-render 的 pdfium_8125 API 一致（pdfium-render 0.9.5 支援的最新版；8152 尚無對應 feature）
+# 固定 PDFium 二進位檔，並以既有 pdfium_8125 繫結執行相容回歸。
 param(
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 
-$Tag     = 'chromium/8125'
+$Tag     = 'chromium/8206'
 $Asset   = 'pdfium-win-x64.tgz'
-$Sha256  = '9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b'
+$Sha256  = '6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489'
+$DllSha256 = '6cf559f7cfc9b780802a2416494b3b3043f67be8e09b08037a3b35e6a7002f8b'
 $Root    = Split-Path -Parent $PSScriptRoot
 $Dest    = Join-Path $Root 'vendor\pdfium'
 $Dll     = Join-Path $Dest 'pdfium.dll'
 
 if ((Test-Path $Dll) -and -not $Force) {
+    if ((Get-FileHash -LiteralPath $Dll -Algorithm SHA256).Hash -ne $DllSha256) {
+        throw "既有 PDFium DLL 與 $Tag 的指紋不同。確認後可用 -Force 重新取得。"
+    }
     Write-Host "PDFium 已存在：$Dll（用 -Force 重新下載）"
     exit 0
 }
@@ -35,6 +39,9 @@ try {
     if (-not (Test-Path $Tar)) { throw "找不到 $Tar（需要 Windows 10 1803 以上內建的 tar）" }
     & $Tar -xzf $Tgz -C $Tmp
     if ($LASTEXITCODE -ne 0) { throw "解壓縮失敗" }
+    if ((Get-FileHash -LiteralPath (Join-Path $Tmp 'bin\pdfium.dll') -Algorithm SHA256).Hash -ne $DllSha256) {
+        throw "PDFium DLL SHA-256 不符"
+    }
 
     New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'licenses') | Out-Null
     Copy-Item (Join-Path $Tmp 'bin\pdfium.dll') $Dest -Force

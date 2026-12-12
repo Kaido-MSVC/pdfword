@@ -1,20 +1,28 @@
 # PDF 轉 Word（pdfword）
 
-Windows x64 桌面程式：把 PDF 批次轉換成可編輯的 Word（DOCX），盡量保留文字、圖片、表格與排版。繁體中文介面，不含 OCR。
+Windows x64 桌面程式，可離線將 PDF 批次轉成可編輯的 DOCX 或 ODT。程式提供台灣繁體中文介面，依來源條件重建文字、表格、圖片及閱讀順序。
 
-使用方式見 [docs/使用說明.txt](docs/使用說明.txt)。
+| 輸出模式 | 適用情況 |
+| --- | --- |
+| 相容 DOCX（預設） | 優先維持既有轉換與分頁行為。 |
+| 結構 DOCX | 將通過驗證的段落、表格、圖說及限定多欄輸出成可編輯的結構。其餘內容採用相容版面。 |
+| 原生 ODT | 使用 ODF 1.3 開放文件格式。字型、換行及分頁可能因文書軟體而異。 |
+
+轉換可直接使用內附的 PDFium。Word 與 LibreOffice 可用來開啟和編輯結果。掃描 PDF 需另行進行 OCR；複雜表單、裁切、交疊、整頁旋轉及跨頁語意有適用限制。
+
+使用方式見 [使用說明](docs/使用說明.txt)，封裝內的檔名為 `USER-GUIDE.txt`。
 
 各版本的變更見 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 正式下載
 
-[PDF 轉 Word v0.1.3 正式發布](https://github.com/Kaido-MSVC/pdfword/releases/tag/v0.1.3) 提供 Windows x64 下載。
+[v1.0.0 發布說明](docs/RELEASE-v1.0.0.md) 列出 Windows x64 成品、驗收範圍及已知限制。
 
-- [Portable ZIP](https://github.com/Kaido-MSVC/pdfword/releases/download/v0.1.3/pdfword-0.1.3-portable-x64.zip)
-- [MSI 安裝程式](https://github.com/Kaido-MSVC/pdfword/releases/download/v0.1.3/pdfword-0.1.3-x64.msi)
-- [SHA256SUMS.txt](https://github.com/Kaido-MSVC/pdfword/releases/download/v0.1.3/SHA256SUMS.txt) 可用來核對下載的封包。
+- [Portable ZIP](https://github.com/Kaido-MSVC/pdfword/releases/download/v1.0.0/pdfword-1.0.0-portable-x64.zip)
+- [MSI 安裝程式](https://github.com/Kaido-MSVC/pdfword/releases/download/v1.0.0/pdfword-1.0.0-x64.msi)
+- [SHA256SUMS.txt](https://github.com/Kaido-MSVC/pdfword/releases/download/v1.0.0/SHA256SUMS.txt) 可用來核對下載的封包。
 
-建議 v0.1.0 使用者升級至 v0.1.3，以取得 v0.1.1 已納入的 DOCX 撞名防覆寫修正。
+建議以一般使用者權限執行轉換，並將文件存到非共用且只有可信使用者可寫入的資料夾。
 
 程式與安裝程式均未數位簽章。採流式重排，不保證所有 PDF 都能完全還原；不含 OCR。v0.1.1 的 MSI 已在 Windows 11 實機驗證「從 0.1.0 升級安裝」與「解除安裝／重新安裝」，解除安裝會保留使用者設定。完整驗證範圍與限制見 [v0.1.1 發布說明](docs/RELEASE-v0.1.1.md)。舊版封包仍可從 [v0.1.1 Release](https://github.com/Kaido-MSVC/pdfword/releases/tag/v0.1.1) 下載。
 
@@ -23,8 +31,9 @@ Windows x64 桌面程式：把 PDF 批次轉換成可編輯的 Word（DOCX），
 | 項目 | 採用 | 授權 |
 |---|---|---|
 | GUI | Slint 1.18.1（winit + femtovg/software 渲染） | Slint Royalty-free 2.0（需顯示 AboutSlint，已放在「說明 → 關於」） |
-| PDF 解析 | PDFium chromium/8125（bblanchon/pdfium-binaries，無 V8/XFA）+ pdfium-render 0.9.5 | BSD-3/Apache-2.0；MIT/Apache-2.0 |
+| PDF 解析 | PDFium 161.0.8206.0（bblanchon/pdfium-binaries）及 pdfium-render 0.9.5 的 8125 API | PDFium 及所含元件依各自授權；Rust 繫結為 MIT／Apache-2.0 |
 | DOCX | docx-rs 0.4.22 | MIT |
+| ODT | ODF 1.3、quick-xml 0.41.0、zip 8.6.0 | MIT |
 | 平行處理 | rayon 1.12.0 | MIT/Apache-2.0 |
 | 檔案對話方塊 | rfd 0.18.0 | MIT |
 | 連結器 | LLVM lld-link 23（`.cargo/config.toml`），靜態 CRT | 建置工具，不散布 |
@@ -36,13 +45,18 @@ Windows x64 桌面程式：把 PDF 批次轉換成可編輯的 Word（DOCX），
 
 需要：Rust stable-x86_64-pc-windows-msvc、Visual Studio（MSVC 程式庫與 Windows SDK）、LLVM（`C:\Program Files\LLVM\bin\lld-link.exe`）、Python 3（只用標準函式庫）、WiX 7（`wix`）。
 
+正式封裝使用現有 Portable ZIP 及英文 x64 MSI。建置前先取得鎖定套件。第三方標準授權由 `D:\licenses` 提供，可用環境變數 `PDFWORD_LICENSE_DIR` 指向其他本機條文庫。
+
 ```powershell
 pwsh -File scripts\fetch-pdfium.ps1   # 下載 PDFium 到 vendor\pdfium（驗證 SHA-256）
+cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo run                             # 開發執行（debug 版會從 vendor\pdfium 載入 DLL）
 cargo test                            # 單元測試 + 整合測試（缺 pdfium.dll 時整合測試略過並顯示警告）
 $env:PDFWORD_REQUIRE_PDFIUM=1; cargo test -- --show-output   # 缺 DLL 改為失敗；每個整合測試會印出「已執行：<名稱>」
 pwsh -File scripts\build.ps1          # 產生 dist\pdfword-<版本>-portable-x64.zip 與 dist\pdfword-<版本>-x64.msi
 ```
+
+封裝隨附 `pdfword-cli.exe`。用法為 `pdfword-cli.exe "輸入.pdf" "輸出.docx"`，加上 `--analyzer` 可選用結構 DOCX，改用 `.odt` 副檔名則輸出原生 ODT。預設略過既有同名檔，需覆寫時加上 `--overwrite`。
 
 ## 程式結構
 

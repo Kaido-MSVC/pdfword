@@ -8,7 +8,7 @@ use docx_rs::*;
 use std::io::{Seek, Write};
 
 /// pt → twip
-fn tw(pt: f32) -> Result<i32, String> {
+pub(crate) fn tw(pt: f32) -> Result<i32, String> {
     let value = (pt * 20.0).round();
     // i32::MAX 四捨五入成 f32 後是 2^31，因此必須使用不含上界的範圍。
     if !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
@@ -18,7 +18,7 @@ fn tw(pt: f32) -> Result<i32, String> {
 }
 
 /// pt → EMU
-fn emu(pt: f32) -> Result<u32, String> {
+pub(crate) fn emu(pt: f32) -> Result<u32, String> {
     let value = (pt * 12_700.0).round();
     if !(1.0..4_294_967_296.0).contains(&value) {
         return Err(format!("DOCX 圖片尺寸超出 EMU 範圍：{pt} pt"));
