@@ -1,34 +1,56 @@
-//! PDF 擷取入口及既有 DOCX 版面資料的相容投影。
+//! 讀取來源檔案，以及無法轉換的原因。
 
-mod compatibility;
-mod pdfium;
-
-use crate::model::PageData;
-use crate::raw_page::RawPage;
+use crate::output::Format;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
-pub use compatibility::clean_font_name;
-pub use pdfium::init;
-
-const MAX_IMAGE_PX: u32 = 3000;
 const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_COMPATIBILITY_GLYPHS: usize = 1_000_000;
-const MAX_COMPATIBILITY_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum ExtractError {
-    Password,
+    /// 因檔案的保護設定而沒有轉換。
+    Protected(Protection),
     Cancelled,
     Other(String),
+}
+
+/// 沒有轉換受保護檔案的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    /// 需要密碼才能開啟。
+    PasswordRequired,
+    /// 不支援的加密方式，例如公開金鑰或自訂的安全處理程式。
+    UnsupportedEncryption,
+    /// 檔案權限禁止複製內容。
+    CopyingProhibited,
+}
+
+impl Protection {
+    /// 給使用者看的說明，指出無法轉成的格式。
+    #[must_use]
+    pub fn message(self, format: Format) -> String {
+        match self {
+            Self::CopyingProhibited => format!("檔案的權限設定禁止複製內容，不允許轉成 {format}"),
+            Self::UnsupportedEncryption | Self::PasswordRequired => self.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Protection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PasswordRequired => "PDF 需要密碼才能開啟，無法轉換",
+            Self::UnsupportedEncryption => "PDF 使用不支援的加密方式，無法轉換",
+            Self::CopyingProhibited => "檔案的權限設定禁止複製內容，不允許轉換",
+        })
+    }
 }
 
 impl std::fmt::Display for ExtractError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Password => write!(f, "PDF 有密碼保護，無法開啟"),
+            Self::Protected(protection) => protection.fmt(f),
             Self::Cancelled => write!(f, "已取消"),
             Self::Other(message) => f.write_str(message),
         }
@@ -36,24 +58,6 @@ impl std::fmt::Display for ExtractError {
 }
 
 impl std::error::Error for ExtractError {}
-
-#[derive(Debug)]
-pub struct DocInfo {
-    pub pages: Vec<PageData>,
-}
-
-/// 擷取並投影成既有 `DOCX` 分析器使用的資料。進度於每頁處理完畢後回報。
-///
-/// # Errors
-/// 檔案無法開啟、解碼失敗或取消時回傳錯誤。
-pub fn extract_document(
-    path: &Path,
-    cancel: &AtomicBool,
-    on_page: impl FnMut(usize, usize),
-) -> Result<DocInfo, ExtractError> {
-    let bytes = read_source(path)?;
-    extract_compatibility(&bytes, cancel, on_page)
-}
 
 pub(crate) fn read_source(path: &Path) -> Result<Vec<u8>, ExtractError> {
     let read_error = |error| ExtractError::Other(format!("無法讀取檔案：{error}"));
@@ -76,71 +80,4 @@ pub(crate) fn read_source(path: &Path) -> Result<Vec<u8>, ExtractError> {
         return Err(too_large());
     }
     Ok(source)
-}
-
-pub(crate) fn extract_compatibility(
-    bytes: &[u8],
-    cancel: &AtomicBool,
-    mut on_page: impl FnMut(usize, usize),
-) -> Result<DocInfo, ExtractError> {
-    let mut pages = Vec::new();
-    let mut glyphs = 0usize;
-    let mut image_bytes = 0usize;
-    pdfium::read_bytes(
-        bytes,
-        cancel,
-        pdfium::ImageCoverage::Docx,
-        compatibility::project,
-        |pending, done, total| {
-            let page = pending.encode_images();
-            glyphs = glyphs.saturating_add(page.glyphs.len());
-            image_bytes = page.images.iter().fold(image_bytes, |sum, image| {
-                sum.saturating_add(image.png.len())
-            });
-            if glyphs > MAX_COMPATIBILITY_GLYPHS || image_bytes > MAX_COMPATIBILITY_IMAGE_BYTES {
-                return Err(ExtractError::Other(
-                    "相容版面的文字或圖片總量超過處理上限".into(),
-                ));
-            }
-            pages.push(page);
-            on_page(done, total);
-            Ok(())
-        },
-    )?;
-    Ok(DocInfo { pages })
-}
-
-/// 逐頁交付原始資料。回呼取得完整的頁面所有權，可在 `PDFium` 鎖外執行分析。
-///
-/// # Errors
-/// 檔案無法開啟、頁面擷取失敗或取消時回傳錯誤。
-pub fn for_each_raw_page(
-    path: &Path,
-    cancel: &AtomicBool,
-    mut on_page: impl FnMut(RawPage, usize, usize),
-) -> Result<(), ExtractError> {
-    pdfium::read_pages(
-        path,
-        cancel,
-        pdfium::ImageCoverage::Original,
-        |page, _| page,
-        |page, done, total| {
-            on_page(page, done, total);
-            Ok(())
-        },
-    )
-}
-
-pub(crate) fn try_for_each_raw_page(
-    bytes: &[u8],
-    cancel: &AtomicBool,
-    on_page: impl FnMut(RawPage, usize, usize) -> Result<(), ExtractError>,
-) -> Result<(), ExtractError> {
-    pdfium::read_bytes(
-        bytes,
-        cancel,
-        pdfium::ImageCoverage::Original,
-        |page, _| page,
-        on_page,
-    )
 }

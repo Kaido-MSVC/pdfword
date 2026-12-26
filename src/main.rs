@@ -1,18 +1,22 @@
 #![windows_subsystem = "windows"]
 
-use pdfword::convert::ConversionMode;
-use pdfword::job::{self, Conflict, Event, JobHandle, OutputOptions, Status};
+use pdfword::convert::Review;
+use pdfword::extract::Protection;
+use pdfword::job::{self, Conflict, Event, JobHandle, Status};
 use pdfword::output::Format;
 use pdfword::scan;
-use pdfword::settings::Settings;
+use pdfword::settings::{DEFAULT_OUTPUT_MODE, Settings};
+use slint::language::ColorScheme;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use winit::window::{Theme, Window};
 
 #[expect(
     clippy::as_conversions,
@@ -23,23 +27,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod generated_ui {
     slint::include_modules!();
 }
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::fn_params_excessive_bools,
+    reason = "Win32 API 的整數與指標轉型；開關與深淺色各只有一個布林參數"
+)]
+mod glass;
 use generated_ui::{AppWindow, FileRow};
 
 const LICENSES: &str = "\
-Slint 1.18.1 — Slint Royalty-free License 2.0
-PDFium（chromium/8125，bblanchon/pdfium-binaries）— BSD-3-Clause / Apache-2.0；\
-內含 FreeType（FTL）、libjpeg-turbo（IJG/BSD）、OpenJPEG（BSD-2）、lcms2（MIT）、zlib、libpng、\
-libtiff、Abseil（Apache-2.0）、ICU（Unicode）、HarfBuzz（MIT）、Highway（Apache-2.0）、\
-dragonbox（Boost／Apache-2.0）、AGG、fast_float、simdutf、LLVM libc 等
-pdfium-render 0.9.5 — MIT / Apache-2.0
-docx-rs 0.4.22 — MIT
+Slint 1.19.1 — Slint Royalty-free License 2.0
+stardust-sea-pdf 0.9.1（PDF 解析與 DOCX、ODT 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
+jpeg-encoder 0.6.1（MIT / Apache-2.0 及 IJG）
+This software is based in part on the work of the Independent JPEG Group.
 rayon 1.12.0 — MIT / Apache-2.0
 rfd 0.18.0 — MIT
-image 0.25 — MIT / Apache-2.0
 serde、serde_json — MIT / Apache-2.0
-zip 8.6.0、quick-xml 0.41.0 — MIT
 
 完整授權條文請見程式目錄下的 licenses 資料夾。";
+
+/// 選單列提示顯示的時間。
+const MENU_HINT_DURATION: Duration = Duration::from_secs(10);
 
 struct App {
     ui: slint::Weak<AppWindow>,
@@ -56,6 +65,8 @@ struct App {
     /// 最近一筆實際寫出的輸出檔（開啟輸出資料夾用）
     last_output: RefCell<Option<PathBuf>>,
     last_mode: Cell<Option<i32>>,
+    /// 本次執行已提示過選單列要重新啟動才會更新
+    menu_hint_shown: Cell<bool>,
 }
 
 thread_local! {
@@ -69,21 +80,6 @@ fn app() -> Rc<App> {
 /// 背景工作回報時視窗可能已關閉
 fn try_app() -> Option<Rc<App>> {
     APP.with(|a| a.borrow().clone())
-}
-
-fn pdfium_dir() -> Result<PathBuf, String> {
-    let exe_dir = std::env::current_exe()
-        .map_err(|error| format!("無法確認程式位置：{error}"))?
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "無法確認程式資料夾".to_owned())?;
-    #[cfg(debug_assertions)]
-    if !exe_dir.join("pdfium.dll").exists() {
-        return Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("vendor")
-            .join("pdfium"));
-    }
-    Ok(exe_dir)
 }
 
 impl App {
@@ -157,8 +153,10 @@ impl App {
                         .unwrap_or_default()
                         .into(),
                     status: "等待轉換".into(),
+                    details: SharedString::new(),
                     progress: 0.0,
                     state: 0,
+                    review: 0,
                 });
                 paths.push(p);
                 self.outputs.borrow_mut().push(None);
@@ -210,8 +208,9 @@ impl App {
         let ui = self.ui();
         self.update_settings(|s| {
             s.theme = ui.get_theme();
+            s.glass = ui.get_glass_wanted();
             s.conflict = ui.get_conflict_mode();
-            s.output_mode = ui.get_output_mode();
+            s.output_mode = output_mode(ui.get_output_index());
             s.threads = ui.get_threads();
         });
     }
@@ -251,7 +250,7 @@ impl App {
 
     fn start(&self) {
         let ui = self.ui();
-        let selection = ui.get_output_mode();
+        let selection = output_mode(ui.get_output_index());
         let changed = self.last_mode.get() != Some(selection);
         let todo: Vec<usize> = (0..self.rows.row_count())
             .filter(|&i| changed || self.rows.row_data(i).is_some_and(|r| r.state != 2))
@@ -265,6 +264,7 @@ impl App {
                 r.state = 0;
                 r.progress = 0.0;
                 r.status = "等待轉換".into();
+                r.details = SharedString::new();
             });
         }
         let inputs: Vec<PathBuf> = todo
@@ -283,24 +283,13 @@ impl App {
         ui.set_status(format!("正在轉換 {} 個檔案…", inputs.len()).into());
 
         let weak = self.ui.clone();
-        let options = match selection {
-            1 => OutputOptions {
-                format: Format::Docx,
-                mode: ConversionMode::Analyzer,
-            },
-            2 => OutputOptions {
-                format: Format::Odt,
-                mode: ConversionMode::Analyzer,
-            },
-            _ => OutputOptions::default(),
-        };
         self.last_mode.set(Some(selection));
-        let handle = job::start_with_options(
+        let handle = job::start(
             inputs,
             s.output_dir.clone(),
             conflict,
             ui.get_threads().max(1) as usize,
-            options,
+            output_format(selection),
             move |e| {
                 let _ = weak.upgrade_in_event_loop(move |_| app().on_event(e));
             },
@@ -330,58 +319,54 @@ impl App {
             }
             Event::Finished(k, st) => {
                 let Some(i) = row(k) else { return };
-                let (state, text, output) = match st {
-                    Status::Done {
-                        output,
-                        pages,
-                        no_text,
-                        fallback_pages,
-                        partial_pages,
-                    } => {
-                        let name = output
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let text = if no_text {
-                            format!("完成（無文字層，未做 OCR）→ {name}")
-                        } else if partial_pages > 0 {
-                            format!("完成 {pages} 頁（局部結構 {partial_pages} 頁、相容版面 {fallback_pages} 頁）→ {name}")
-                        } else if fallback_pages > 0 {
-                            format!("完成 {pages} 頁（相容版面 {fallback_pages} 頁）→ {name}")
-                        } else {
-                            format!("完成 {pages} 頁 → {name}")
-                        };
-                        (2, text, Some(output))
-                    }
-                    Status::Skipped { output } => {
-                        (4, "略過（輸出檔已存在）".to_string(), Some(output))
-                    }
-                    Status::Failed(msg) => (3, format!("失敗：{msg}"), None),
-                    Status::Cancelled => (5, "已取消".to_string(), None),
+                let review = match &st {
+                    Status::Done { review, .. } => review_code(*review),
+                    _ => 0,
                 };
+                let (state, text, details, output) = describe(st);
                 if state == 2 {
                     self.last_output.replace(output.clone());
                 }
                 self.outputs.borrow_mut()[i] = output;
                 self.set_row(i, |r| {
                     r.state = state;
+                    r.review = review;
                     r.progress = if state == 2 { 1.0 } else { r.progress };
                     r.status = SharedString::from(text);
+                    r.details = SharedString::from(details);
                 });
             }
             Event::AllDone => {
                 *self.job.borrow_mut() = None;
                 let ui = self.ui();
                 ui.set_running(false);
-                let states: Vec<i32> = self
+                let rows: Vec<FileRow> = self
                     .batch
                     .borrow()
                     .iter()
                     .filter_map(|&i| self.rows.row_data(i))
-                    .map(|r| r.state)
                     .collect();
-                let count = |s: i32| states.iter().filter(|&&x| x == s).count();
-                let mut msg = format!("完成 {} 個", count(2));
+                let count = |s: i32| rows.iter().filter(|r| r.state == s).count();
+                let done = count(2);
+                let joined = |counts: &[(usize, &str)]| {
+                    let parts: Vec<_> = counts
+                        .iter()
+                        .filter(|(count, _)| *count > 0)
+                        .map(|(count, label)| format!("{label} {count} 個"))
+                        .collect();
+                    parts.join("、")
+                };
+                let reviews = |code: i32| rows.iter().filter(|r| r.review == code).count();
+                let review = joined(&[
+                    (reviews(1), "內容不完整"),
+                    (reviews(2), "幾乎沒有內容"),
+                    (reviews(3), "已修復"),
+                ]);
+                let mut msg = if review.is_empty() {
+                    format!("完成 {done} 個")
+                } else {
+                    format!("完成 {done} 個（{review}，請核對）")
+                };
                 if count(3) > 0 {
                     msg += &format!("，失敗 {} 個", count(3));
                 }
@@ -390,6 +375,18 @@ impl App {
                 }
                 if count(5) > 0 {
                     msg += &format!("，取消 {} 個", count(5));
+                }
+                let protected = joined(&[
+                    (count(6), "需要密碼"),
+                    (count(7), "加密方式不支援"),
+                    (count(8), "禁止複製"),
+                ]);
+                if !protected.is_empty() {
+                    msg.push_str("，未轉換：");
+                    msg.push_str(&protected);
+                }
+                if rows.iter().any(|r| !r.details.is_empty()) {
+                    msg += "。選取檔案可查看警告或原因";
                 }
                 ui.set_status(format!("{msg}。").into());
                 ui.set_can_open_output(self.outputs.borrow().iter().any(Option::is_some));
@@ -428,27 +425,209 @@ impl App {
     }
 }
 
+/// 清單列的核對代碼，每個檔案只計入最需要注意的一項。
+fn review_code(review: Review) -> i32 {
+    match review {
+        Review {
+            incomplete: true, ..
+        } => 1,
+        Review {
+            nearly_empty: true, ..
+        } => 2,
+        Review { rebuilt: true, .. } => 3,
+        _ => 0,
+    }
+}
+
+/// 清單列的狀態代碼、狀態文字、詳細訊息與輸出檔。
+fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
+    match status {
+        Status::Done {
+            output,
+            pages,
+            no_text,
+            picture_pages,
+            review,
+            mut warnings,
+        } => {
+            let name = output
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut notes = Vec::new();
+            if picture_pages > 0 {
+                notes.push(format!("整頁圖片 {picture_pages} 頁"));
+            }
+            // 每個整頁圖片頁與檔案修復各有一則警告，已另行表達，不重複計算
+            let others = warnings
+                .len()
+                .saturating_sub(picture_pages + usize::from(review.rebuilt));
+            if others > 0 {
+                notes.push(format!("警告 {others} 則"));
+            }
+            // 開頭已提示內容不完整時，仍要說明整份幾乎沒有內容
+            if review.nearly_empty && review.incomplete {
+                notes.insert(0, "幾乎沒有內容".to_owned());
+            }
+            let text = if no_text && !review.nearly_empty {
+                notes.insert(0, "無文字層，未做 OCR".to_owned());
+                format!("完成（{}）→ {name}", notes.join("、"))
+            } else if !notes.is_empty() {
+                format!("完成 {pages} 頁（{}）→ {name}", notes.join("、"))
+            } else {
+                format!("完成 {pages} 頁 → {name}")
+            };
+            // 清單列的狀態文字空間較窄，放在最前面以免被截斷
+            let text = match review_code(review) {
+                1 if review.rebuilt => format!("內容不完整，請核對。檔案已修復。{text}"),
+                1 => format!("內容不完整，請核對。{text}"),
+                2 => format!("幾乎沒有內容，請核對。{text}"),
+                3 => format!("檔案已修復，請核對內容。{text}"),
+                _ => text,
+            };
+            if review.nearly_empty {
+                warnings.insert(0, "整份文件：幾乎沒有文字與圖片，請與原稿核對".to_owned());
+            }
+            (2, text, warnings.join("\n"), Some(output))
+        }
+        Status::Skipped { output } => {
+            let text = "略過（輸出檔已存在）".to_string();
+            (4, text, String::new(), Some(output))
+        }
+        Status::Protected(protection, format) => {
+            let (state, text) = match protection {
+                Protection::PasswordRequired => (6, "未轉換：需要密碼"),
+                Protection::UnsupportedEncryption => (7, "未轉換：不支援的加密方式"),
+                Protection::CopyingProhibited => (8, "未轉換：禁止複製內容"),
+            };
+            (state, text.to_owned(), protection.message(format), None)
+        }
+        Status::Failed(msg) => (3, format!("失敗：{msg}"), msg, None),
+        Status::Cancelled => (5, "已取消".to_string(), String::new(), None),
+    }
+}
+
+/// 「輸出格式」各項由上而下對應的 `output_mode`，順序須與 `app.slint` 的清單相同。
+const OUTPUT_ORDER: [i32; 2] = [3, 4];
+
+/// 介面選取項目對應的設定值。
+fn output_mode(index: i32) -> i32 {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| OUTPUT_ORDER.get(index).copied())
+        .unwrap_or(DEFAULT_OUTPUT_MODE)
+}
+
+/// 設定值對應的介面項目，無效的值使用第一項（預設）。
+fn output_index(mode: i32) -> i32 {
+    (0..)
+        .zip(OUTPUT_ORDER)
+        .find_map(|(index, value)| (value == mode).then_some(index))
+        .unwrap_or(0)
+}
+
+fn output_format(mode: i32) -> Format {
+    if mode == 4 { Format::Odt } else { Format::Docx }
+}
+
+/// 主題設定對應的視窗主題，`None` 為跟隨系統。
+fn window_theme(setting: i32) -> Option<Theme> {
+    match setting {
+        1 => Some(Theme::Light),
+        2 => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+/// 以固定主題建立視窗，讓原生選單列一開始就是正確的顏色。必須在建立視窗前呼叫。
+fn create_window_with(theme: Theme) -> Result<(), slint::PlatformError> {
+    slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(move |attributes| attributes.with_theme(Some(theme)))
+        .select()
+}
+
+fn system_scheme() -> ColorScheme {
+    if glass::system_dark() {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
+    }
+}
+
+/// 選單列的顏色是否與介面不同。
+///
+/// 選單列採用 winit 記錄的視窗主題，執行中呼叫 `set_theme` 不會改變它。
+fn menu_outdated(ui: &AppWindow) -> bool {
+    ui.window()
+        .with_winit_window(Window::theme)
+        .flatten()
+        .is_some_and(|theme| (theme == Theme::Dark) != ui.get_dark())
+}
+
+/// 切換主題後選單列無法跟著更新時，提示一次。
+fn hint_menu_restart(app: &App) {
+    let ui = app.ui();
+    if app.menu_hint_shown.get() || !menu_outdated(&ui) {
+        return;
+    }
+    app.menu_hint_shown.set(true);
+    ui.set_menu_hint(true);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(MENU_HINT_DURATION, move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_menu_hint(false);
+        }
+    });
+}
+
 /// 讓 Windows 標題列跟著主題設定（0 跟隨系統）
 fn apply_titlebar_theme(ui: &AppWindow) {
-    let theme = match ui.get_theme() {
-        1 => Some(winit::window::Theme::Light),
-        2 => Some(winit::window::Theme::Dark),
-        _ => None,
-    };
-    ui.window().with_winit_window(|w| w.set_theme(theme));
+    let theme = window_theme(ui.get_theme());
+    let dark = ui.get_dark();
+    ui.window().with_winit_window(|w| {
+        w.set_theme(theme);
+        glass::set_caption(w, dark);
+    });
+}
+
+/// 套用標題列主題與毛玻璃；毛玻璃未生效時介面改用不透明底色。
+fn apply_appearance(ui: &AppWindow) {
+    // 視窗以固定主題建立時，winit 不回報系統深淺色的變更
+    if ui.get_system_scheme() != ColorScheme::Unknown {
+        ui.set_system_scheme(system_scheme());
+        ui.invoke_apply_theme();
+    }
+    apply_titlebar_theme(ui);
+    let wanted = ui.get_glass_wanted();
+    let active = ui
+        .window()
+        .with_winit_window(|w| glass::apply(w, wanted))
+        .unwrap_or(false);
+    ui.set_glass_active(active);
+    if !menu_outdated(ui) {
+        ui.set_menu_hint(false);
+    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    let ui = AppWindow::new()?;
     let settings = Settings::load();
+    let fixed_theme = window_theme(settings.theme);
+    if let Some(theme) = fixed_theme {
+        create_window_with(theme)?;
+    }
+    let ui = AppWindow::new()?;
+    if fixed_theme.is_some() {
+        ui.set_system_scheme(system_scheme());
+    }
     let rows = Rc::new(VecModel::<FileRow>::default());
     ui.set_files(ModelRc::from(rows.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_licenses(LICENSES.into());
     ui.set_theme(settings.theme);
+    ui.set_glass_wanted(settings.glass);
     ui.invoke_apply_theme();
     ui.set_conflict_mode(settings.conflict.clamp(0, 2));
-    ui.set_output_mode(settings.output_mode.clamp(0, 2));
+    ui.set_output_index(output_index(settings.output_mode));
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -464,11 +643,6 @@ fn main() -> Result<(), slint::PlatformError> {
             .into(),
     );
 
-    if let Err(e) = pdfium_dir().and_then(|dir| pdfword::extract::init(&dir)) {
-        ui.set_ready(false);
-        ui.set_status(format!("{e}。請確認 pdfium.dll 與程式放在同一個資料夾。").into());
-    }
-
     let state = Rc::new(App {
         ui: ui.as_weak(),
         rows,
@@ -481,22 +655,35 @@ fn main() -> Result<(), slint::PlatformError> {
         scan: RefCell::default(),
         last_output: RefCell::default(),
         last_mode: Cell::default(),
+        menu_hint_shown: Cell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(state));
 
     // 命令列參數（拖放到 exe 圖示、「開啟檔案」）在事件迴圈開始後加入清單
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if !args.is_empty() {
-        slint::Timer::single_shot(std::time::Duration::ZERO, move || app().add_paths(args));
+        slint::Timer::single_shot(Duration::ZERO, move || app().add_paths(args));
     }
 
     bind_file_actions(&ui);
     bind_conversion_actions(&ui);
 
     ui.show()?;
-    apply_titlebar_theme(&ui);
+    // 原生視窗在事件迴圈開始後才建立，建立後再套用外觀
+    let weak = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Ok(window) = ui.window().winit_window().await {
+            glass::watch(&window, || {
+                if let Some(a) = try_app() {
+                    apply_appearance(&a.ui());
+                }
+            });
+            apply_appearance(&ui);
+        }
+    });
 
-    // 從檔案總管拖放（Slint 1.18 的 DropArea 不接受外部檔案，改用 winit 事件）
+    // 從檔案總管拖放（Slint 1.19 的 DropArea 不接受外部檔案，改用 winit 事件）
     ui.window().on_winit_window_event(|_, ev| {
         match ev {
             winit::event::WindowEvent::HoveredFile(_) => {
@@ -612,7 +799,13 @@ fn bind_conversion_actions(ui: &AppWindow) {
     ui.on_settings_changed(|| {
         let a = app();
         a.save_settings_from_ui();
-        apply_titlebar_theme(&a.ui());
+        apply_appearance(&a.ui());
+        hint_menu_restart(&a);
+    });
+    ui.on_scheme_changed(|| {
+        if let Some(a) = try_app() {
+            apply_appearance(&a.ui());
+        }
     });
     ui.on_quit(|| {
         let a = app();
@@ -639,4 +832,120 @@ fn bind_conversion_actions(ui: &AppWindow) {
         }
         CloseRequestResponse::HideWindow
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_list_matches_the_saved_modes() {
+        let source = include_str!("../ui/app.slint");
+        let list = source
+            .split("model: [")
+            .find(|part| part.starts_with("\"DOCX\""))
+            .and_then(|part| part.split(']').next())
+            .expect("應有輸出格式清單");
+        let names: Vec<_> = list
+            .split(", ")
+            .map(|name| name.trim_matches('"'))
+            .collect();
+        assert_eq!(names, ["DOCX", "ODT"]);
+
+        for (index, (mode, format)) in (0..).zip([(3, Format::Docx), (4, Format::Odt)]) {
+            assert_eq!(output_mode(index), mode);
+            assert_eq!(output_index(mode), index);
+            assert_eq!(output_format(mode), format);
+        }
+        for invalid in [-1, 2, 5] {
+            assert_eq!(output_index(invalid), 0);
+            assert_eq!(output_mode(invalid), DEFAULT_OUTPUT_MODE);
+        }
+    }
+
+    #[test]
+    fn done_status_lists_warnings() {
+        // (無文字層, 整頁圖片, 警告總數, 預期文字)；警告總數含整頁圖片
+        let cases = [
+            (false, 1, 4, "完成 5 頁（整頁圖片 1 頁、警告 3 則）"),
+            (false, 1, 1, "完成 5 頁（整頁圖片 1 頁）"),
+            (false, 0, 3, "完成 5 頁（警告 3 則）"),
+            (true, 0, 3, "完成（無文字層，未做 OCR、警告 3 則）"),
+            (
+                true,
+                5,
+                7,
+                "完成（無文字層，未做 OCR、整頁圖片 5 頁、警告 2 則）",
+            ),
+            (true, 0, 0, "完成（無文字層，未做 OCR）"),
+            (false, 0, 0, "完成 5 頁"),
+        ];
+        for (no_text, picture_pages, count, expected) in cases {
+            let (state, text, details, _) = describe(Status::Done {
+                output: PathBuf::from("輸出.docx"),
+                pages: 5,
+                no_text,
+                picture_pages,
+                review: Review::default(),
+                warnings: vec!["警告".to_owned(); count],
+            });
+            assert_eq!(state, 2);
+            let arrow = if text.contains('）') { "→" } else { " →" };
+            assert_eq!(text, format!("{expected}{arrow} 輸出.docx"));
+            assert_eq!(details.lines().count(), count, "詳細訊息應列出全部警告");
+        }
+    }
+
+    #[test]
+    fn files_to_review_are_announced_before_the_result() {
+        let review = |rebuilt, incomplete, nearly_empty| Review {
+            rebuilt,
+            incomplete,
+            nearly_empty,
+        };
+        for (review, count, expected) in [
+            (
+                review(true, false, false),
+                1,
+                "檔案已修復，請核對內容。完成 5 頁 → 輸出.docx",
+            ),
+            (
+                review(true, false, false),
+                3,
+                "檔案已修復，請核對內容。完成 5 頁（警告 2 則）→ 輸出.docx",
+            ),
+            (
+                review(false, true, false),
+                1,
+                "內容不完整，請核對。完成 5 頁（警告 1 則）→ 輸出.docx",
+            ),
+            (
+                review(true, true, false),
+                2,
+                "內容不完整，請核對。檔案已修復。完成 5 頁（警告 1 則）→ 輸出.docx",
+            ),
+            (
+                review(false, true, true),
+                1,
+                "內容不完整，請核對。完成 5 頁（幾乎沒有內容、警告 1 則）→ 輸出.docx",
+            ),
+            (
+                review(false, false, true),
+                0,
+                "幾乎沒有內容，請核對。完成 5 頁 → 輸出.docx",
+            ),
+        ] {
+            let (state, text, details, _) = describe(Status::Done {
+                output: PathBuf::from("輸出.docx"),
+                pages: 5,
+                no_text: false,
+                picture_pages: 0,
+                review,
+                warnings: vec!["警告".to_owned(); count],
+            });
+            assert_eq!((state, text.as_str()), (2, expected));
+            let lines = count + usize::from(review.nearly_empty);
+            assert_eq!(details.lines().count(), lines, "詳細訊息應列出全部警告");
+        }
+    }
 }

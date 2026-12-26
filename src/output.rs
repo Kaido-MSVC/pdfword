@@ -21,12 +21,21 @@ pub enum Conflict {
     Skip,
 }
 
-/// 轉換核心會依實際副檔名選擇寫出端。
+/// 輸出格式。轉換時依實際副檔名選擇。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     #[default]
     Docx,
     Odt,
+}
+
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Docx => "DOCX",
+            Self::Odt => "ODT",
+        })
+    }
 }
 
 impl Format {

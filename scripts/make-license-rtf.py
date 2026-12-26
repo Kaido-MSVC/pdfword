@@ -9,7 +9,7 @@ The following MIT License applies to the pdfword project code.
 
 {project_license}
 
-Third-party software is subject to its own license terms. This package includes Slint 1.18.1 under the Slint Royalty-free License 2.0, PDFium ({pdfium_version}), and Rust libraries.
+Third-party software is subject to its own license terms. This package includes Slint 1.19.1 under the Slint Royalty-free License 2.0 and Rust libraries.
 Their license terms and copyright notices are supplied in the licenses directory."""
 
 
@@ -30,10 +30,7 @@ def esc(s):
 
 with open(os.path.join(ROOT, 'LICENSE'), encoding='utf-8') as file:
     project_license = file.read().strip()
-with open(os.path.join(ROOT, 'vendor', 'pdfium', 'VERSION'), encoding='ascii') as file:
-    version = dict(line.strip().split('=', 1) for line in file if '=' in line)
-pdfium_version = '.'.join(version[part] for part in ('MAJOR', 'MINOR', 'BUILD', 'PATCH'))
-text = TEXT.format(project_license=project_license, pdfium_version=pdfium_version)
+text = TEXT.format(project_license=project_license)
 rtf = '{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Segoe UI;}}\\f0\\fs18\n' + esc(text) + '\\par\n}'
 path = os.path.join(ROOT, 'installer', 'license.rtf')
 with open(path, 'w', encoding='ascii') as f:

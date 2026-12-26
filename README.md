@@ -1,14 +1,19 @@
 # PDF 轉 Word（pdfword）
 
-Windows x64 桌面程式，可離線將 PDF 批次轉成可編輯的 DOCX 或 ODT。程式提供台灣繁體中文介面，依來源條件重建文字、表格、圖片及閱讀順序。
+Windows x64 桌面程式，可離線將 PDF 批次轉成可編輯的 DOCX 或 ODT。程式提供台灣繁體中文介面，以純 Rust 撰寫，不需要另外安裝或附帶 DLL。
 
-| 輸出模式 | 適用情況 |
+| 輸出格式 | 說明 |
 | --- | --- |
-| 相容 DOCX（預設） | 優先維持既有轉換與分頁行為。 |
-| 結構 DOCX | 將通過驗證的段落、表格、圖說及限定多欄輸出成可編輯的結構。其餘內容採用相容版面。 |
-| 原生 ODT | 使用 ODF 1.3 開放文件格式。字型、換行及分頁可能因文書軟體而異。 |
+| DOCX（預設） | 供 Word 編輯。保留段落、表格、圖片、頁首、頁尾、頁碼與超連結。 |
+| ODT | 使用 ODF 1.3 開放文件格式。字型、換行及分頁可能因文書軟體而異。 |
 
-轉換可直接使用內附的 PDFium。Word 與 LibreOffice 可用來開啟和編輯結果。掃描 PDF 需另行進行 OCR；複雜表單、裁切、交疊、整頁旋轉及跨頁語意有適用限制。
+無法編輯的內容會轉成圖片並列出警告。正文旁的窄側欄會保留在原位置的文字框，可以編輯，但不隨正文移動。
+
+限制：
+
+- 不含 OCR，掃描 PDF 只會得到圖片。
+- 需要密碼才能開啟，或權限禁止複製內容的 PDF 不轉換。
+- 不需密碼的加密檔支援 RC4、AES-128 與 AES-256，不支援公開金鑰等其他加密方式。
 
 使用方式見 [使用說明](docs/使用說明.txt)，封裝內的檔名為 `USER-GUIDE.txt`。
 
@@ -16,24 +21,24 @@ Windows x64 桌面程式，可離線將 PDF 批次轉成可編輯的 DOCX 或 OD
 
 ## 正式下載
 
-[v1.0.0 發布說明](docs/RELEASE-v1.0.0.md) 列出 Windows x64 成品、驗收範圍及已知限制。
+[v2.0.0 發布說明](docs/RELEASE-v2.0.0.md) 列出 Windows x64 成品、驗收範圍及已知限制。
 
-- [Portable ZIP](https://github.com/Kaido-MSVC/pdfword/releases/download/v1.0.0/pdfword-1.0.0-portable-x64.zip)
-- [MSI 安裝程式](https://github.com/Kaido-MSVC/pdfword/releases/download/v1.0.0/pdfword-1.0.0-x64.msi)
-- [SHA256SUMS.txt](https://github.com/Kaido-MSVC/pdfword/releases/download/v1.0.0/SHA256SUMS.txt) 可用來核對下載的封包。
+- [Portable ZIP](https://github.com/Kaido-MSVC/pdfword/releases/download/v2.0.0/pdfword-2.0.0-portable-x64.zip)
+- [MSI 安裝程式](https://github.com/Kaido-MSVC/pdfword/releases/download/v2.0.0/pdfword-2.0.0-x64.msi)
+- [SHA256SUMS.txt](https://github.com/Kaido-MSVC/pdfword/releases/download/v2.0.0/SHA256SUMS.txt) 可用來核對下載的封包。
+
+舊版仍可下載：[v1.0.0 Release](https://github.com/Kaido-MSVC/pdfword/releases/tag/v1.0.0)、[v1.0.0 發布說明](docs/RELEASE-v1.0.0.md)。更早的版本見 [v0.1.1 發布說明](docs/RELEASE-v0.1.1.md) 與 [Releases](https://github.com/Kaido-MSVC/pdfword/releases)。
 
 建議以一般使用者權限執行轉換，並將文件存到非共用且只有可信使用者可寫入的資料夾。
 
-程式與安裝程式均未數位簽章。採流式重排，不保證所有 PDF 都能完全還原；不含 OCR。v0.1.1 的 MSI 已在 Windows 11 實機驗證「從 0.1.0 升級安裝」與「解除安裝／重新安裝」，解除安裝會保留使用者設定。完整驗證範圍與限制見 [v0.1.1 發布說明](docs/RELEASE-v0.1.1.md)。舊版封包仍可從 [v0.1.1 Release](https://github.com/Kaido-MSVC/pdfword/releases/tag/v0.1.1) 下載。
+程式與安裝程式均未數位簽章。不保證所有 PDF 都能完全還原。
 
 ## 技術組成
 
 | 項目 | 採用 | 授權 |
 |---|---|---|
-| GUI | Slint 1.18.1（winit + femtovg/software 渲染） | Slint Royalty-free 2.0（需顯示 AboutSlint，已放在「說明 → 關於」） |
-| PDF 解析 | PDFium 161.0.8206.0（bblanchon/pdfium-binaries）及 pdfium-render 0.9.5 的 8125 API | PDFium 及所含元件依各自授權；Rust 繫結為 MIT／Apache-2.0 |
-| DOCX | docx-rs 0.4.22 | MIT |
-| ODT | ODF 1.3、quick-xml 0.41.0、zip 8.6.0 | MIT |
+| GUI | Slint 1.19.1（winit + femtovg/software 渲染） | Slint Royalty-free 2.0（需顯示 AboutSlint，已放在「說明 → 關於」） |
+| PDF 解析與 DOCX、ODT 輸出 | [stardust-sea-pdf](https://github.com/Kaido-MSVC/stardust-sea-pdf) 0.9.1 | MIT；內含的 JPEG 元件另依 MIT／Apache-2.0 與 IJG |
 | 平行處理 | rayon 1.12.0 | MIT/Apache-2.0 |
 | 檔案對話方塊 | rfd 0.18.0 | MIT |
 | 連結器 | LLVM lld-link 23（`.cargo/config.toml`），靜態 CRT | 建置工具，不散布 |
@@ -48,37 +53,33 @@ Windows x64 桌面程式，可離線將 PDF 批次轉成可編輯的 DOCX 或 OD
 正式封裝使用現有 Portable ZIP 及英文 x64 MSI。建置前先取得鎖定套件。第三方標準授權由 `D:\licenses` 提供，可用環境變數 `PDFWORD_LICENSE_DIR` 指向其他本機條文庫。
 
 ```powershell
-pwsh -File scripts\fetch-pdfium.ps1   # 下載 PDFium 到 vendor\pdfium（驗證 SHA-256）
 cargo fetch --locked --target x86_64-pc-windows-msvc
-cargo run                             # 開發執行（debug 版會從 vendor\pdfium 載入 DLL）
-cargo test                            # 單元測試 + 整合測試（缺 pdfium.dll 時整合測試略過並顯示警告）
-$env:PDFWORD_REQUIRE_PDFIUM=1; cargo test -- --show-output   # 缺 DLL 改為失敗；每個整合測試會印出「已執行：<名稱>」
+cargo run                             # 開發執行
+cargo test                            # 單元測試與整合測試
 pwsh -File scripts\build.ps1          # 產生 dist\pdfword-<版本>-portable-x64.zip 與 dist\pdfword-<版本>-x64.msi
 ```
 
-封裝隨附 `pdfword-cli.exe`。用法為 `pdfword-cli.exe "輸入.pdf" "輸出.docx"`，加上 `--analyzer` 可選用結構 DOCX，改用 `.odt` 副檔名則輸出原生 ODT。預設略過既有同名檔，需覆寫時加上 `--overwrite`。
+封裝隨附 `pdfword-cli.exe`。用法為 `pdfword-cli.exe "輸入.pdf" "輸出.docx"`，改用 `.odt` 副檔名則輸出 ODT。預設略過既有同名檔，需覆寫時加上 `--overwrite`。加上 `--version` 只顯示版本。
 
 ## 程式結構
 
 ```
-src/extract.rs        PDFium → PageData（字元、圖片、框線、向量圖；以頁為單位加鎖）
-src/layout/           版面分析：lines（行）、columns（多欄閱讀順序）、tables（框線表格）、
-                      blocks（段落／對齊／標題）、figures（向量圖點陣化）
-src/writer.rs         PageLayout → DOCX（流式；頁面尺寸改變才分節）
-src/fonts.rs          PDF 字型 → Word 字型對應
-src/convert.rs        單檔流程（暫存檔 → 改名，取消／失敗不留殘檔）
-src/job.rs            批次佇列、輸出路徑規劃、取消、進度事件
+src/convert.rs        單檔流程（檢查路徑與格式、讀取、轉換）
+src/extract.rs        讀取來源檔案，以及無法轉換的原因
+src/stardust.rs       呼叫 stardust-sea-pdf，寫入暫存檔後提交；整理警告與需要核對的原因
+src/output.rs         輸出檔命名、暫存檔與不覆寫的提交
+src/job.rs            批次佇列、取消、進度事件
+src/cli.rs            命令列的參數與流程
 src/settings.rs       %APPDATA%\pdfword\settings.json
+src/glass.rs          毛玻璃外觀與系統透明效果的偵測
 src/main.rs、ui/      Slint 介面
 installer/            WiX 7 安裝程式
-scripts/              下載、建置、授權聲明、圖示與開發測試工具
+scripts/              建置、授權聲明、圖示與開發測試工具
 ```
 
 ## 開發工具
 
-- `cargo run --example dump -- <檔案.pdf>`：列出版面分析結果（`DUMP_LINES=1` 另列出行，`DUMP_RULINGS=1` 另列出框線）
-- `cargo run --example glyphs -- <檔案.pdf>`：列出第一頁每個字元的原始字框、原點、字型與繪製模式
-- `cargo run --example convert -- <in.pdf> <out.docx>`：命令列轉換
+- `cargo run --release --example batch -- <docx|odt> <同時數量> <取消毫秒|-> <輸出資料夾> <PDF…>`：量測批次轉換
 - `scripts\word-check.ps1 <docx...>`：以 Word 開啟驗證並匯出 PDF
 - `scripts\make-fixtures.ps1`：以 Edge 由 `tests\fixtures\src\*.html` 產生測試 PDF
 - `scripts\ui-e2e.ps1 [-Exe <路徑>]`：以 UI Automation 操作 GUI 做端到端轉換測試

@@ -1,7 +1,8 @@
 # 建置 Portable（zip）與 MSI 安裝版
 #   pwsh -File scripts\build.ps1            完整建置（含測試）
 #   pwsh -File scripts\build.ps1 -SkipTests
-param([switch]$SkipTests)
+#   pwsh -File scripts\build.ps1 -OutputDir <資料夾>   改存到 dist 以外的資料夾
+param([switch]$SkipTests, [string]$OutputDir)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
@@ -11,7 +12,7 @@ function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what 失敗（結束�
 
 $Version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $Name = "pdfword-$Version"
-$Dist = Join-Path $Root 'dist'
+$Dist = if ($OutputDir) { [IO.Path]::GetFullPath($OutputDir, $Root) } else { Join-Path $Root 'dist' }
 $AppDir = Join-Path $Dist $Name
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
 $Zip = Join-Path $Dist "$Name-portable-x64.zip"
@@ -21,39 +22,41 @@ foreach ($path in $AppDir, $Zip, $Msi, $Sums) {
     if (Test-Path -LiteralPath $path) { throw "候選路徑已存在：$path" }
 }
 
-Step "PDFium"
-& (Join-Path $PSScriptRoot 'fetch-pdfium.ps1')
+# 執行檔的錯誤訊息會附上原始碼路徑，改成相對名稱，不留下使用者資料夾與帳號。
+# 以 --config 附加，保留 .cargo\config.toml 的其他 rustflags
+$Remap = @("$env:USERPROFILE=~", "$Root=pdfword") | ForEach-Object { "'--remap-path-prefix=$_'" }
+$CargoConfig = "target.x86_64-pc-windows-msvc.rustflags=[$($Remap -join ',')]"
 
 if (-not $SkipTests) {
     Step "測試"
-    cargo test --release --locked --offline; Check 'cargo test'
+    cargo test --release --locked --offline --config $CargoConfig; Check 'cargo test'
 }
 
 Step "建置 release（lld-link）"
-cargo build --release --locked --offline --bins; Check 'cargo build'
+cargo build --release --locked --offline --bins --config $CargoConfig; Check 'cargo build'
 
 Step "第三方授權聲明"
 python -I (Join-Path $PSScriptRoot 'gen-notices.py'); Check 'gen-notices.py'
 python -I (Join-Path $PSScriptRoot 'make-license-rtf.py'); Check 'make-license-rtf.py'
 
 Step "整理程式資料夾 $AppDir"
-New-Item -ItemType Directory -Force (Join-Path $AppDir 'licenses\pdfium') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $AppDir 'licenses') | Out-Null
 Copy-Item (Join-Path $TargetDir 'release\pdfword.exe') $AppDir
 Copy-Item (Join-Path $TargetDir 'release\pdfword-cli.exe') $AppDir
-Copy-Item vendor\pdfium\pdfium.dll $AppDir
 Copy-Item LICENSE $AppDir
 Copy-Item licenses\THIRD-PARTY-NOTICES.txt (Join-Path $AppDir 'licenses')
-Copy-Item vendor\pdfium\LICENSE (Join-Path $AppDir 'licenses\pdfium\pdfium-binaries-LICENSE.txt')
-Copy-Item vendor\pdfium\VERSION (Join-Path $AppDir 'licenses\pdfium')
-Copy-Item vendor\pdfium\licenses\* (Join-Path $AppDir 'licenses\pdfium')
 Copy-Item docs\使用說明.txt (Join-Path $AppDir 'USER-GUIDE.txt')
 Copy-Item README.md, CHANGELOG.md $AppDir
 
-# 確認執行檔不依賴 VC++ 執行階段
-foreach ($binary in 'pdfword.exe', 'pdfword-cli.exe', 'pdfium.dll') {
+# 確認執行檔不依賴 VC++ 執行階段，也不含本機路徑
+foreach ($binary in 'pdfword.exe', 'pdfword-cli.exe') {
     $imports = & 'C:\Program Files\LLVM\bin\llvm-readobj.exe' --coff-imports (Join-Path $AppDir $binary)
     Check "檢查 $binary 匯入"
     $libraries = $imports | Select-String '^\s+Name: .+\.dll$'
+    $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $AppDir $binary)))
+    foreach ($path in $env:USERPROFILE, $Root) {
+        if ($text.Contains($path, [StringComparison]::OrdinalIgnoreCase)) { throw "$binary 含有本機路徑" }
+    }
     if ($libraries -match 'VCRUNTIME|MSVCP|ucrtbase') { throw "$binary 依賴 VC++ 執行階段：$($libraries -join ', ')" }
 }
 
