@@ -25,17 +25,15 @@ Markdown 採用 CommonMark 與 GFM 表格，有合併儲存格的表格改用 HT
 
 ## 正式下載
 
-[v2.0.0 發布說明](docs/RELEASE-v2.0.0.md) 列出 Windows x64 成品、驗收範圍及已知限制。
+從 [最新版本](https://github.com/Kaido-MSVC/pdfword/releases/latest) 下載 Windows x64 的 MSI 安裝程式、Portable ZIP，以及用來核對封包的 SHA256SUMS.txt。
 
-- [Portable ZIP](https://github.com/Kaido-MSVC/pdfword/releases/download/v2.0.0/pdfword-2.0.0-portable-x64.zip)
-- [MSI 安裝程式](https://github.com/Kaido-MSVC/pdfword/releases/download/v2.0.0/pdfword-2.0.0-x64.msi)
-- [SHA256SUMS.txt](https://github.com/Kaido-MSVC/pdfword/releases/download/v2.0.0/SHA256SUMS.txt) 可用來核對下載的封包。
+[v2.1.0 發布說明](docs/RELEASE-v2.1.0.md) 列出這一版的變更、驗收範圍及已知限制。舊版見 [Releases](https://github.com/Kaido-MSVC/pdfword/releases)，以及 [v2.0.0](docs/RELEASE-v2.0.0.md)、[v1.0.0](docs/RELEASE-v1.0.0.md) 與 [v0.1.1](docs/RELEASE-v0.1.1.md) 的發布說明。
 
-舊版仍可下載：[v1.0.0 Release](https://github.com/Kaido-MSVC/pdfword/releases/tag/v1.0.0)、[v1.0.0 發布說明](docs/RELEASE-v1.0.0.md)。更早的版本見 [v0.1.1 發布說明](docs/RELEASE-v0.1.1.md) 與 [Releases](https://github.com/Kaido-MSVC/pdfword/releases)。
+由舊版升級時，MSI 會沿用原本的安裝位置，仍可在安裝畫面修改。v0.1.3 的自訂位置除外。
 
 建議以一般使用者權限執行轉換，並將文件存到非共用且只有可信使用者可寫入的資料夾。
 
-程式與安裝程式均未數位簽章。不保證所有 PDF 都能完全還原。
+程式與安裝程式均未數位簽章，Windows 可能顯示警告。不保證所有 PDF 都能完全還原。
 
 ## 技術組成
 
