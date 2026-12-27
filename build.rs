@@ -5,7 +5,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico")
-            .set("FileDescription", "PDF 轉 DOCX 與 ODT")
+            .set("FileDescription", "PDF 轉 DOCX、ODT 與 Markdown")
             .set("ProductName", "PDF 轉 Word")
             .set("LegalCopyright", "第三方元件授權見 licenses 資料夾")
             .set_language(0x0404); // 中文（台灣）

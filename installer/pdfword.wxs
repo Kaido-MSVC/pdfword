@@ -47,7 +47,7 @@
     <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
       <Shortcut Id="AppShortcut"
                 Name="pdfword"
-                Description="Convert PDF files to editable DOCX or ODT documents"
+                Description="Convert PDF files to editable DOCX, ODT or Markdown documents"
                 Target="[INSTALLFOLDER]pdfword.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="AppIcon" />
