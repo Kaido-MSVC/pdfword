@@ -21,12 +21,50 @@
     <Icon Id="AppIcon" SourceFile="$(sys.SOURCEFILEDIR)..\assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
+    <!--
+      預設安裝位置依序為：命令列的 INSTALLFOLDER、上次安裝的登錄值、舊版 pdfword.exe 所在的資料夾、Program Files。
+      AppSearch 會蓋掉命令列指定的值，因此搜尋結果先放在各自的屬性，INSTALLFOLDER 沒有值時才套用。
+      Secure：由一般使用者啟動時，選擇的位置仍會傳給提升權限後的安裝程序。
+    -->
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="REGISTEREDFOLDER">
+      <RegistrySearch Id="RegisteredFolder" Root="HKLM" Key="Software\pdfword" Name="InstallLocation"
+                      Type="directory" Bitness="always64" />
+    </Property>
+    <!--
+      pdfword.exe 的元件，各版本的識別碼相同；沒有登錄值的舊版以此找出實際位置。
+      元件以檔案為金鑰路徑，類型須為 file，沒有指定檔名時得到所在的資料夾。
+    -->
+    <Property Id="EXISTINGFOLDER">
+      <ComponentSearch Id="ExistingFolder" Guid="{D6C990D4-008E-57AD-8B4A-8E5E7CBF5F8E}" Type="file" />
+    </Property>
+    <SetProperty Action="UseRegisteredFolder" Id="INSTALLFOLDER" Value="[REGISTEREDFOLDER]"
+                 After="AppSearch" Condition="NOT INSTALLFOLDER AND REGISTEREDFOLDER" />
+    <SetProperty Action="UseExistingFolder" Id="INSTALLFOLDER" Value="[EXISTINGFOLDER]"
+                 After="UseRegisteredFolder" Condition="NOT INSTALLFOLDER AND EXISTINGFOLDER" />
+
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <!--
+      完成畫面的啟動選項。已安裝（修復、解除安裝）時不顯示也不啟動，靜默安裝沒有這個畫面。
+      由 explorer.exe 交給使用者的桌面啟動，安裝程式以系統管理員執行時，程式仍是一般權限。
+    -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch pdfword" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="LaunchApplication" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[WindowsFolder]explorer.exe&quot; &quot;[INSTALLFOLDER]pdfword.exe&quot;"
+                  Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
     <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)license.rtf" />
 
     <Feature Id="Main" Title="pdfword" AllowAbsent="no">
       <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="InstallLocation" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
     </Feature>
   </Package>
 
@@ -35,12 +73,19 @@
       <Directory Id="INSTALLFOLDER" Name="pdfword" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
   </Fragment>
 
   <Fragment>
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
       <Files Include="$(AppDir)\**" />
     </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <Component Id="InstallLocation" Directory="INSTALLFOLDER" Bitness="always64">
+      <RegistryValue Root="HKLM" Key="Software\pdfword" Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+    </Component>
   </Fragment>
 
   <Fragment>
@@ -52,6 +97,16 @@
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="AppIcon" />
       <RegistryValue Root="HKCU" Key="Software\pdfword" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <!-- 安裝範圍為 perMachine，建立在所有使用者共用的桌面 -->
+    <Component Id="DesktopShortcut" Directory="DesktopFolder">
+      <Shortcut Id="AppDesktopShortcut"
+                Name="pdfword"
+                Description="Convert PDF files to editable DOCX, ODT or Markdown documents"
+                Target="[INSTALLFOLDER]pdfword.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon" />
+      <RegistryValue Root="HKCU" Key="Software\pdfword" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
     </Component>
   </Fragment>
 </Wix>
