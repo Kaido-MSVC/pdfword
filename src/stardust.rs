@@ -1,15 +1,18 @@
-//! 以 stardust-sea-pdf 將 PDF 轉成 DOCX 或 ODT，沿用本程式的暫存檔與提交流程。
+//! 以 stardust-sea-pdf 將 PDF 轉成 DOCX、ODT 或 Markdown，沿用本程式的暫存檔與提交流程。
 
 use crate::convert::{Outcome, Review};
 use crate::extract::{ExtractError, Protection};
+use crate::markdown;
 use crate::output::{self, Committed, Format, Reservations, Target, TempFile};
 use stardust_sea_pdf::convert::{Options, Prepared, WarningCause, prepare};
 use stardust_sea_pdf::engine::{InstalledFonts, content};
 use stardust_sea_pdf::model::{Block, Figure, PageLayout, Run, RunKind};
 use stardust_sea_pdf::{Error, output as engine_output};
 use std::any::Any;
+use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -40,40 +43,41 @@ pub(crate) fn convert(
             progress(PREPARE_SHARE * done.fraction());
         })
         .map_err(|error| convert_error(&error))?;
-        let temp = write_temp(target, format, cancel, |out| match format {
-            Format::Docx => engine_output::write_docx(&document, out, cancel).map(drop),
-            Format::Odt => engine_output::write_odt(&document, out, cancel).map(drop),
-        })?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(ExtractError::Cancelled);
-        }
-        let committed =
-            output::commit(temp, target, res, output::path_exists).map_err(|error| {
-                ExtractError::Other(match error.kind() {
-                    // 目標被 Word 等程式開啟時，Windows 會拒絕取代
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => format!(
-                        "無法寫入輸出檔，可能正由 Word 或 LibreOffice 等程式開啟，或沒有寫入權限。既有檔案沒有變更（{error}）"
-                    ),
-                    _ => format!("無法提交輸出檔：{error}"),
-                })
-            })?;
+        let package = |write: &dyn Fn(&mut BufWriter<File>) -> io::Result<()>| {
+            let temp = write_temp(&target.path, format, cancel, write)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ExtractError::Cancelled);
+            }
+            output::commit(temp, target, res, output::path_exists)
+                .map_err(|error| commit_error(&error, format))
+        };
+        let committed = match format {
+            Format::Docx => {
+                package(&|out| engine_output::write_docx(&document, out, cancel).map(drop))
+            }
+            Format::Odt => {
+                package(&|out| engine_output::write_odt(&document, out, cancel).map(drop))
+            }
+            Format::Markdown => markdown::save(&document, target, res, cancel),
+        }?;
         progress(1.);
         Ok((outcome(&document), committed))
     })
 }
 
-/// 寫入目標旁的新暫存檔。`write` 失敗時暫存檔隨即刪除。
-fn write_temp(
-    target: &Target,
+/// 寫入 `target` 旁的新暫存檔。`write` 失敗時暫存檔隨即刪除。
+pub(crate) fn write_temp(
+    target: &Path,
     format: Format,
     cancel: &AtomicBool,
-    write: impl FnOnce(&mut BufWriter<std::fs::File>) -> io::Result<()>,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> Result<TempFile, ExtractError> {
     let suffix = match format {
         Format::Docx => "tmp.docx",
         Format::Odt => "tmp.odt",
+        Format::Markdown => "tmp.md",
     };
-    let (temp, file) = TempFile::create_with_suffix(&target.path, suffix)
+    let (temp, file) = TempFile::create_with_suffix(target, suffix)
         .map_err(|error| ExtractError::Other(format!("無法建立輸出檔：{error}")))?;
     let mut out = BufWriter::new(file);
     write(&mut out)
@@ -118,7 +122,7 @@ fn convert_error(error: &Error) -> ExtractError {
     }
 }
 
-fn write_error(error: &io::Error, format: Format, cancel: &AtomicBool) -> ExtractError {
+pub(crate) fn write_error(error: &io::Error, format: Format, cancel: &AtomicBool) -> ExtractError {
     match error.kind() {
         io::ErrorKind::Interrupted if cancel.load(Ordering::Relaxed) => ExtractError::Cancelled,
         io::ErrorKind::InvalidData => {
@@ -126,6 +130,22 @@ fn write_error(error: &io::Error, format: Format, cancel: &AtomicBool) -> Extrac
         }
         _ => ExtractError::Other(format!("無法寫入完整輸出：{error}")),
     }
+}
+
+pub(crate) fn commit_error(error: &io::Error, format: Format) -> ExtractError {
+    ExtractError::Other(match error.kind() {
+        // 目標被 Word 等程式開啟時，Windows 會拒絕取代
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => {
+            let programs = match format {
+                Format::Docx | Format::Odt => " Word 或 LibreOffice 等",
+                Format::Markdown => "其他",
+            };
+            format!(
+                "無法寫入輸出檔，可能正由{programs}程式開啟，或沒有寫入權限。既有檔案沒有變更（{error}）"
+            )
+        }
+        _ => format!("無法提交輸出檔：{error}"),
+    })
 }
 
 fn outcome(document: &Prepared) -> Outcome {
@@ -279,7 +299,6 @@ fn figure_characters(figure: &Figure) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::Conflict;
     use stardust_sea_pdf::model::{Cell, Paragraph, Row, Table};
     use std::fs;
 
@@ -369,19 +388,22 @@ mod tests {
         fs::create_dir(&dir).expect("無法建立測試資料夾");
         let path = dir.join("既有.docx");
         fs::write(&path, b"original").expect("無法建立既有目標");
-        let target = Target::exact(&path, Conflict::Overwrite);
         let cancel = AtomicBool::new(false);
         let partial = |out: &mut BufWriter<fs::File>, kind| {
             out.write_all(&vec![0; 100_000])?;
             Err(io::Error::from(kind))
         };
 
-        let failed = write_temp(&target, Format::Docx, &cancel, |out| {
+        let failed = write_temp(&path, Format::Docx, &cancel, |out| {
             partial(out, io::ErrorKind::StorageFull)
         });
         assert!(matches!(failed, Err(ExtractError::Other(_))));
-        for (format, name) in [(Format::Docx, "DOCX"), (Format::Odt, "ODT")] {
-            let failed = write_temp(&target, format, &cancel, |out| {
+        for (format, name) in [
+            (Format::Docx, "DOCX"),
+            (Format::Odt, "ODT"),
+            (Format::Markdown, "Markdown"),
+        ] {
+            let failed = write_temp(&path, format, &cancel, |out| {
                 partial(out, io::ErrorKind::InvalidData)
             });
             let Err(ExtractError::Other(message)) = failed else {
@@ -391,11 +413,11 @@ mod tests {
         }
 
         let panicked =
-            catch_panic(|| write_temp(&target, Format::Odt, &cancel, |_| panic!("寫出中斷")));
+            catch_panic(|| write_temp(&path, Format::Odt, &cancel, |_| panic!("寫出中斷")));
         assert!(matches!(panicked, Err(ExtractError::Other(_))));
 
         cancel.store(true, Ordering::Relaxed);
-        let cancelled = write_temp(&target, Format::Odt, &cancel, |out| {
+        let cancelled = write_temp(&path, Format::Odt, &cancel, |out| {
             partial(out, io::ErrorKind::Interrupted)
         });
         assert!(matches!(cancelled, Err(ExtractError::Cancelled)));

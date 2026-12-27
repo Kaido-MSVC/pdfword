@@ -6,6 +6,9 @@ use crate::stardust;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// 輸出副檔名不支援時的訊息。
+pub(crate) const UNSUPPORTED_OUTPUT: &str = "輸出副檔名須為 .docx、.odt 或 .md";
+
 /// 輸出需要使用者與原稿核對的原因。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Review {
@@ -41,7 +44,7 @@ impl Outcome {
     }
 }
 
-/// 依輸出副檔名轉成 DOCX 或 ODT。在新暫存檔寫出並確認完成後才提交。
+/// 依輸出副檔名轉成 DOCX、ODT 或 Markdown。在新暫存檔寫出並確認完成後才提交。
 ///
 /// # Errors
 /// 無法讀寫、輸出副檔名不支援、取消或提交失敗時回傳錯誤。
@@ -53,7 +56,7 @@ pub fn convert_file(
     progress: &(dyn Fn(f32) + Sync),
 ) -> Result<(Outcome, Committed), ExtractError> {
     let format = Format::from_path(&target.path)
-        .ok_or_else(|| ExtractError::Other("輸出副檔名須為 .docx 或 .odt".into()))?;
+        .ok_or_else(|| ExtractError::Other(UNSUPPORTED_OUTPUT.into()))?;
     if input == target.path
         || std::fs::canonicalize(input)
             .ok()

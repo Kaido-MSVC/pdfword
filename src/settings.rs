@@ -26,7 +26,7 @@ pub struct Settings {
     /// 0 自動加序號、1 覆寫、2 略過
     pub conflict: i32,
     pub threads: i32,
-    /// 3 DOCX、4 ODT。0 至 2 屬於已移除的舊引擎，載入時轉換。
+    /// 3 DOCX、4 ODT、5 Markdown。0 至 2 屬於已移除的舊引擎，載入時轉換。
     ///
     /// 介面的順序不同，數值的意義不隨介面改變。
     pub output_mode: i32,
@@ -132,7 +132,7 @@ mod tests {
         let path = dir.join("settings.json");
         // 沒有版本的設定檔，以及可以選用舊引擎的第 1 版
         for version in ["", r#""version":1,"#] {
-            for (old, new) in [(0, 3), (1, 3), (2, 4), (3, 3), (4, 4)] {
+            for (old, new) in [(0, 3), (1, 3), (2, 4), (3, 3), (4, 4), (5, 5)] {
                 fs::write(
                     &path,
                     format!(r#"{{{version}"theme":2,"output_mode":{old}}}"#),
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), current);
 
         // 轉換後改選任何一項，重新載入都不再變更
-        for chosen in [3, 4] {
+        for chosen in [3, 4, 5] {
             fs::write(&path, r#"{"output_mode":0}"#).unwrap();
             let mut settings = Settings::load_from(&path);
             settings.output_mode = chosen;

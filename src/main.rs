@@ -38,7 +38,7 @@ use generated_ui::{AppWindow, FileRow};
 
 const LICENSES: &str = "\
 Slint 1.19.1 — Slint Royalty-free License 2.0
-stardust-sea-pdf 0.9.1（PDF 解析與 DOCX、ODT 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
+stardust-sea-pdf 0.10.0（PDF 解析與 DOCX、ODT、Markdown 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
 jpeg-encoder 0.6.1（MIT / Apache-2.0 及 IJG）
 This software is based in part on the work of the Independent JPEG Group.
 rayon 1.12.0 — MIT / Apache-2.0
@@ -491,7 +491,9 @@ fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
             (2, text, warnings.join("\n"), Some(output))
         }
         Status::Skipped { output } => {
-            let text = "略過（輸出檔已存在）".to_string();
+            let pictures = output.extension().is_some_and(|kind| kind == "files");
+            let name = if pictures { "圖片資料夾" } else { "輸出檔" };
+            let text = format!("略過（{name}已存在）");
             (4, text, String::new(), Some(output))
         }
         Status::Protected(protection, format) => {
@@ -508,7 +510,7 @@ fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
 }
 
 /// 「輸出格式」各項由上而下對應的 `output_mode`，順序須與 `app.slint` 的清單相同。
-const OUTPUT_ORDER: [i32; 2] = [3, 4];
+const OUTPUT_ORDER: [i32; 3] = [3, 4, 5];
 
 /// 介面選取項目對應的設定值。
 fn output_mode(index: i32) -> i32 {
@@ -527,7 +529,11 @@ fn output_index(mode: i32) -> i32 {
 }
 
 fn output_format(mode: i32) -> Format {
-    if mode == 4 { Format::Odt } else { Format::Docx }
+    match mode {
+        4 => Format::Odt,
+        5 => Format::Markdown,
+        _ => Format::Docx,
+    }
 }
 
 /// 主題設定對應的視窗主題，`None` 為跟隨系統。
@@ -850,15 +856,21 @@ mod tests {
             .split(", ")
             .map(|name| name.trim_matches('"'))
             .collect();
-        assert_eq!(names, ["DOCX", "ODT"]);
+        assert_eq!(names, ["DOCX", "ODT", "Markdown"]);
 
-        for (index, (mode, format)) in (0..).zip([(3, Format::Docx), (4, Format::Odt)]) {
+        for (index, (mode, format)) in (0..).zip([
+            (3, Format::Docx),
+            (4, Format::Odt),
+            (5, Format::Markdown),
+        ]) {
             assert_eq!(output_mode(index), mode);
             assert_eq!(output_index(mode), index);
             assert_eq!(output_format(mode), format);
         }
-        for invalid in [-1, 2, 5] {
+        for invalid in [-1, 0, 1, 2, 6] {
             assert_eq!(output_index(invalid), 0);
+        }
+        for invalid in [-1, 3] {
             assert_eq!(output_mode(invalid), DEFAULT_OUTPUT_MODE);
         }
     }

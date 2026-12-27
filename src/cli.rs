@@ -2,10 +2,12 @@
 
 use crate::convert;
 use crate::extract::ExtractError;
-use crate::output::{Conflict, Format, Reservations, Target};
+use crate::output::{self, Conflict, Format, Reservations, Target};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+
+const MARKDOWN_EXISTS: &str = "輸出檔或同名的 .files 圖片資料夾已存在。Markdown 不覆寫既有檔案，請改用其他檔名";
 
 /// 執行 PDF 轉換，由輸出的副檔名選擇格式。
 ///
@@ -34,12 +36,18 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         }
     }
     let [input, output] = paths.as_slice() else {
-        return Err("用法：pdfword-cli <輸入.pdf> <輸出.docx|輸出.odt> [--overwrite]".into());
+        return Err("用法：pdfword-cli <輸入.pdf> <輸出.docx|輸出.odt|輸出.md> [--overwrite]".into());
     };
     let Some(format) = Format::from_path(output) else {
-        return Err("輸出副檔名須為 .docx 或 .odt".into());
+        return Err(convert::UNSUPPORTED_OUTPUT.into());
     };
-    if conflict == Conflict::Skip && output.symlink_metadata().is_ok() {
+    if format == Format::Markdown {
+        // 不覆寫，也不改用序號
+        conflict = Conflict::Skip;
+        if output::existing(output, format, output::path_exists).is_some() {
+            return Err(MARKDOWN_EXISTS.into());
+        }
+    } else if conflict == Conflict::Skip && output.symlink_metadata().is_ok() {
         return Err("輸出檔已存在，需明確允許覆寫".into());
     }
     let start = std::time::Instant::now();
@@ -55,7 +63,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         other => format!("轉換失敗：{other}"),
     })?;
     if matches!(committed, crate::output::Committed::Skipped(_)) {
-        return Err("輸出檔已存在".into());
+        return Err(match format {
+            Format::Docx | Format::Odt => "輸出檔已存在".into(),
+            Format::Markdown => MARKDOWN_EXISTS.into(),
+        });
     }
     for message in &outcome.diagnostics {
         eprintln!("{message}");
@@ -105,6 +116,32 @@ mod tests {
         assert!(output.exists());
         assert!(convert("--stardust").is_err(), "未允許覆寫");
         assert_eq!(convert("--overwrite"), Ok(()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn markdown_is_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("pdfword-cli-md-{}", std::process::id()));
+        fs::create_dir(&dir).expect("無法建立命令列測試資料夾");
+        let convert = |name: &str, options: &[&str]| {
+            let mut args = vec!["tests/fixtures/image.pdf".into(), dir.join(name).into()];
+            args.extend(options.iter().map(OsString::from));
+            run(args)
+        };
+        assert_eq!(convert("輸出.md", &["--overwrite"]), Ok(()));
+        let before = fs::read(dir.join("輸出.md")).unwrap();
+        // 只有圖片資料夾
+        fs::create_dir(dir.join("資料夾.files")).unwrap();
+        for name in ["輸出.md", "資料夾.md"] {
+            for options in [&[][..], &["--overwrite"]] {
+                let message = convert(name, options).expect_err("既有項目不可覆寫");
+                assert!(message.contains("Markdown 不覆寫"), "{message}");
+            }
+        }
+        assert_eq!(fs::read(dir.join("輸出.md")).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "不應改用其他名稱");
+        let message = convert("輸出.txt", &[]).expect_err("不支援的副檔名");
+        assert!(message.contains(".md"), "{message}");
         fs::remove_dir_all(dir).unwrap();
     }
 }

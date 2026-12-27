@@ -46,6 +46,27 @@ for_both_formats! {
     output_is_a_valid_package_with_the_source_text,
 }
 
+/// 與輸出內容無關的流程，Markdown 也必須相同。同名處理與圖片見 `markdown.rs`。
+mod markdown {
+    macro_rules! tests {
+        ($($name:ident),* $(,)?) => {
+            $(#[test] fn $name() { super::$name(super::Format::Markdown); })*
+        };
+    }
+    tests! {
+        damaged_file_does_not_stop_the_batch,
+        damaged_xref_is_rebuilt_and_flagged_for_the_whole_document,
+        protected_files_report_separate_reasons,
+        flawed_files_are_converted_and_flagged_as_incomplete,
+        mismatched_permissions_are_reported_without_a_review,
+        encrypted_file_with_a_damaged_xref_is_not_rebuilt,
+        documents_without_content_are_flagged,
+        cancelled_batch_reports_every_file_and_leaves_nothing,
+        cancelling_midway_allows_the_next_conversion,
+        source_pdf_is_never_replaced,
+    }
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -97,10 +118,16 @@ fn with_extension<const N: usize>(stems: [&str; N], format: Format) -> [String; 
     stems.map(|stem| format!("{stem}.{}", format.extension()))
 }
 
+/// 資料夾內的項目，不含已有對應 `.md` 的圖片資料夾。
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<_> = fs::read_dir(dir)
         .expect("無法列出輸出資料夾")
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension().is_none_or(|kind| kind != "files")
+                || !path.with_extension("md").exists()
+        })
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     names.sort();
     names
@@ -166,7 +193,7 @@ fn damaged_file_does_not_stop_the_batch(format: Format) {
         else {
             panic!("第 {index} 個檔案應轉換成功：{:?}", status[index]);
         };
-        assert!(fs::metadata(output).unwrap().len() > 1000);
+        assert!(fs::metadata(output).unwrap().len() > 100);
     }
     assert!(matches!(&status[1], Status::Failed(_)), "{:?}", status[1]);
     assert_eq!(
@@ -606,6 +633,7 @@ fn body(output: &Path, format: Format) -> String {
     let part = match format {
         Format::Docx => "word/document.xml",
         Format::Odt => "content.xml",
+        Format::Markdown => unreachable!("不是壓縮封裝"),
     };
     let mut xml = String::new();
     zip::ZipArchive::new(fs::File::open(output).unwrap())
@@ -661,6 +689,7 @@ fn official_form_keeps_text_table_and_pages(format: Format) {
     let (table, cell) = match format {
         Format::Docx => ("<w:tbl>", "<w:tc>"),
         Format::Odt => ("<table:table ", "<table:table-cell"),
+        Format::Markdown => unreachable!("不檢查 XML"),
     };
     assert_eq!(xml.matches(table).count(), 1, "應有一個原生表格");
     let cells: Vec<_> = xml
@@ -692,6 +721,7 @@ fn official_form_keeps_text_table_and_pages(format: Format) {
     let underlined = match format {
         Format::Docx => xml.contains("<w:u "),
         Format::Odt => xml.contains("text-underline-style=\"solid\""),
+        Format::Markdown => unreachable!("不檢查 XML"),
     };
     assert!(underlined, "填空處應保留底線");
     fs::remove_dir_all(out).unwrap();
@@ -754,6 +784,7 @@ fn rotated_mirrored_and_masked_images_are_kept(format: Format) {
     let sizes =
         [(40, 20), (20, 40), (40, 20), (40, 20), (2, 1)].map(|(width, height)| match format {
             Format::Docx => format!("cx=\"{}\" cy=\"{}\"", width * 12_700, height * 12_700),
+            Format::Markdown => unreachable!("不記錄尺寸"),
             Format::Odt => format!("svg:width=\"{width}.00pt\" svg:height=\"{height}.00pt\""),
         });
     let mut rest = xml.as_str();
@@ -844,6 +875,7 @@ fn output_is_a_valid_package_with_the_source_text(format: Format) {
     let part = match format {
         Format::Docx => "word/document.xml",
         Format::Odt => "content.xml",
+        Format::Markdown => unreachable!("不是壓縮封裝"),
     };
     let mut xml = String::new();
     package

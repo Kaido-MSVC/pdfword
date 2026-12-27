@@ -4,6 +4,7 @@
 //! - 序號名稱「檔名 (n).docx」在所有模式下都會避開磁碟上已存在的檔案與同批次已分配的名稱。
 //! - 只有「覆寫」模式、且目標是原始檔名時，才允許取代既有檔案。
 //! - 其他情況一律以不取代既有檔的方式提交；提交時才發現撞名，略過模式就略過，其餘取下一個序號重試。
+//! - Markdown 的圖片放在旁邊的「檔名.files」資料夾，兩者任一存在就視為同名。Markdown 不覆寫，「覆寫」模式也改用序號。
 
 use std::collections::HashSet;
 use std::fs;
@@ -27,6 +28,7 @@ pub enum Format {
     #[default]
     Docx,
     Odt,
+    Markdown,
 }
 
 impl std::fmt::Display for Format {
@@ -34,6 +36,7 @@ impl std::fmt::Display for Format {
         f.write_str(match self {
             Self::Docx => "DOCX",
             Self::Odt => "ODT",
+            Self::Markdown => "Markdown",
         })
     }
 }
@@ -46,6 +49,8 @@ impl Format {
             Some(Self::Docx)
         } else if extension.eq_ignore_ascii_case("odt") {
             Some(Self::Odt)
+        } else if extension.eq_ignore_ascii_case("md") {
+            Some(Self::Markdown)
         } else {
             None
         }
@@ -56,8 +61,30 @@ impl Format {
         match self {
             Self::Docx => "docx",
             Self::Odt => "odt",
+            Self::Markdown => "md",
         }
     }
+
+    /// 是否可以取代既有檔案。Markdown 另有圖片資料夾，取代時可能遺失使用者放入的檔案。
+    const fn can_overwrite(self) -> bool {
+        !matches!(self, Self::Markdown)
+    }
+}
+
+/// Markdown 檔的圖片資料夾。
+pub fn pictures_dir(markdown: &Path) -> PathBuf {
+    markdown.with_extension("files")
+}
+
+/// 輸出到 `path` 時占用的名稱，Markdown 包含圖片資料夾。
+fn names(path: &Path, format: Format) -> impl Iterator<Item = PathBuf> {
+    let pictures = (format == Format::Markdown).then(|| pictures_dir(path));
+    std::iter::once(path.to_path_buf()).chain(pictures)
+}
+
+/// 輸出到 `path` 時會撞名的既有項目。
+pub fn existing(path: &Path, format: Format, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    names(path, format).find(|name| exists(name))
 }
 
 /// 規劃好的輸出目標
@@ -77,7 +104,18 @@ impl Target {
     pub fn exact(path: &Path, conflict: Conflict) -> Target {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
-        Target { path: path.to_path_buf(), dir, stem, conflict, format: Format::from_path(path).unwrap_or_default(), replace: conflict == Conflict::Overwrite }
+        let format = Format::from_path(path).unwrap_or_default();
+        Target { path: path.to_path_buf(), dir, stem, conflict, format, replace: conflict == Conflict::Overwrite && format.can_overwrite() }
+    }
+
+    /// 提交時撞名是否略過，不改用序號。
+    pub(crate) fn skips(&self) -> bool {
+        self.conflict == Conflict::Skip
+    }
+
+    /// 撞名後改用的下一個序號名稱。
+    pub(crate) fn renumber(&self, res: &Reservations, exists: impl Fn(&Path) -> bool) -> PathBuf {
+        res.next_numbered(&self.dir, &self.stem, self.format, &exists)
     }
 }
 
@@ -103,8 +141,8 @@ impl Reservations {
         let mut n = 1u32;
         loop {
             let c = dir.join(format!("{stem} ({n}).{}", format.extension()));
-            if !set.contains(&key(&c)) && !exists(&c) {
-                set.insert(key(&c));
+            if names(&c, format).all(|name| !set.contains(&key(&name)) && !exists(&name)) {
+                set.extend(names(&c, format).map(|name| key(&name)));
                 return c;
             }
             n += 1;
@@ -139,20 +177,21 @@ pub fn plan_outputs_for(
             let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
             let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
             let base = dir.join(format!("{stem}.{}", format.extension()));
-            let base_exists = exists(&base);
-            if conflict == Conflict::Skip && base_exists {
-                return Err(base);
+            let found = existing(&base, format, &exists);
+            if let (Conflict::Skip, Some(found)) = (conflict, &found) {
+                return Err(found.clone());
             }
+            let overwrite = conflict == Conflict::Overwrite && format.can_overwrite();
             let base_free = {
                 let mut set = res.lock();
-                let free = !set.contains(&key(&base)) && (conflict == Conflict::Overwrite || !base_exists);
+                let free = (overwrite || found.is_none()) && names(&base, format).all(|name| !set.contains(&key(&name)));
                 if free {
-                    set.insert(key(&base));
+                    set.extend(names(&base, format).map(|name| key(&name)));
                 }
                 free
             };
             let (path, replace) = if base_free {
-                (base, conflict == Conflict::Overwrite)
+                (base, overwrite)
             } else {
                 (res.next_numbered(&dir, &stem, format, &exists), false)
             };
@@ -176,6 +215,13 @@ pub struct TempFile {
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// `output` 同一資料夾的暫存名稱，每次呼叫都不同。
+pub(crate) fn temp_path(output: &Path, suffix: &str) -> PathBuf {
+    let name = output.file_name().unwrap_or_default().to_string_lossy();
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    output.with_file_name(format!(".{name}.{}-{seq}.{suffix}", std::process::id()))
+}
+
 impl TempFile {
     /// 在 `output` 同一資料夾建立新的暫存檔（不會覆用既有檔名）
     pub fn create_near(output: &Path) -> io::Result<(TempFile, fs::File)> {
@@ -183,14 +229,8 @@ impl TempFile {
     }
 
     pub(crate) fn create_with_suffix(output: &Path, suffix: &str) -> io::Result<(Self, fs::File)> {
-        let name = output
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
         loop {
-            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let path =
-                output.with_file_name(format!(".{name}.{}-{seq}.{suffix}", std::process::id()));
+            let path = temp_path(output, suffix);
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -209,6 +249,13 @@ impl TempFile {
 
     pub(crate) fn replace(self, dest: &Path) -> io::Result<()> {
         fs::rename(self.path(), dest)?;
+        self.disarm();
+        Ok(())
+    }
+
+    /// 搬到 `dest`，已存在時失敗並刪除暫存檔。
+    pub(crate) fn commit_new(self, dest: &Path) -> io::Result<()> {
+        move_no_replace(self.path(), dest)?;
         self.disarm();
         Ok(())
     }
@@ -259,7 +306,7 @@ pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 提交暫存檔到目標。`exists` 用來挑選重試用的序號名稱。
+/// 提交 DOCX 或 ODT 的暫存檔到目標。`exists` 用來挑選重試用的序號名稱。
 pub fn commit(tmp: TempFile, target: &Target, res: &Reservations, exists: impl Fn(&Path) -> bool) -> io::Result<Committed> {
     if target.replace {
         // 使用者明確選擇覆寫
@@ -275,11 +322,11 @@ pub fn commit(tmp: TempFile, target: &Target, res: &Reservations, exists: impl F
                 return Ok(Committed::Saved(dest));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if target.conflict == Conflict::Skip {
+                if target.skips() {
                     // tmp 在此被丟棄並刪除
                     return Ok(Committed::Skipped(dest));
                 }
-                dest = res.next_numbered(&target.dir, &target.stem, target.format, &exists);
+                dest = target.renumber(res, &exists);
             }
             Err(e) => return Err(e),
         }
@@ -357,6 +404,30 @@ mod tests {
         for c in [Conflict::Rename, Conflict::Overwrite, Conflict::Skip] {
             assert_eq!(plan(&ins, "D:/o", c, exists), vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (2).docx"))], "{c:?}");
         }
+    }
+
+    #[test]
+    fn markdown_and_its_pictures_share_one_name() {
+        let plan = |conflict, existing: &'static [&str]| {
+            let ins = [p("C:/a/x.pdf"), p("C:/b/x.pdf")];
+            let exists = move |q: &Path| existing.iter().any(|name| q.ends_with(name));
+            paths(&plan_outputs_for(&ins, Some(Path::new("D:/o")), conflict, Format::Markdown, &Reservations::default(), exists))
+        };
+        let numbered = |first: u32, second: u32| vec![Ok(p(&format!("D:/o/x ({first}).md"))), Ok(p(&format!("D:/o/x ({second}).md")))];
+        for taken in [&["x.md"][..], &["x.files"], &["x.md", "x.files"]] {
+            // 覆寫模式也不取代
+            for conflict in [Conflict::Rename, Conflict::Overwrite] {
+                assert_eq!(plan(conflict, taken), numbered(1, 2), "{conflict:?} {taken:?}");
+            }
+            assert_eq!(plan(Conflict::Skip, taken), vec![Err(p("D:/o").join(taken[0])); 2]);
+        }
+        // 序號名稱同樣兩者一起看
+        assert_eq!(plan(Conflict::Rename, &["x.files", "x (1).files", "x (3).md"]), numbered(2, 4));
+        assert_eq!(plan(Conflict::Skip, &["x (1).files"]), vec![Ok(p("D:/o/x.md")), Ok(p("D:/o/x (2).md"))]);
+        assert!(!Target::exact(&p("D:/o/x.md"), Conflict::Overwrite).replace);
+        // 其他格式不受 .files 影響
+        let docx = plan_outputs(&[p("C:/a/x.pdf")], None, Conflict::Skip, &Reservations::default(), |q| q.ends_with("x.files"));
+        assert_eq!(paths(&docx), vec![Ok(p("C:/a/x.docx"))]);
     }
 
     // ---- 實際檔案系統 ----
