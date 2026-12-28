@@ -12,8 +12,17 @@ pub use crate::output::Conflict;
 
 #[derive(Debug, Clone)]
 pub enum Status {
-    Done { output: PathBuf, pages: usize, no_text: bool, picture_pages: usize, review: Review, warnings: Vec<String> },
-    Skipped { output: PathBuf },
+    Done {
+        output: PathBuf,
+        pages: usize,
+        no_text: bool,
+        picture_pages: usize,
+        review: Review,
+        warnings: Vec<String>,
+    },
+    Skipped {
+        output: PathBuf,
+    },
     /// 因檔案的保護設定而沒有轉換，不計入一般失敗。
     Protected(Protection, Format),
     Failed(String),
@@ -70,9 +79,15 @@ impl Queue {
     fn new(sizes: impl Iterator<Item = u64>) -> Self {
         let files = sizes
             .enumerate()
-            .map(|(index, size)| QueuedFile { index, large: size >= LARGE_FILE_BYTES })
+            .map(|(index, size)| QueuedFile {
+                index,
+                large: size >= LARGE_FILE_BYTES,
+            })
             .collect();
-        Self(Mutex::new(Pending { files, large_active: 0 }))
+        Self(Mutex::new(Pending {
+            files,
+            large_active: 0,
+        }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Pending> {
@@ -85,7 +100,10 @@ impl Queue {
     fn next(&self) -> Option<QueuedFile> {
         let mut pending = self.lock();
         let full = pending.large_active >= MAX_LARGE_FILES;
-        let position = pending.files.iter().position(|file| !(file.large && full))?;
+        let position = pending
+            .files
+            .iter()
+            .position(|file| !(file.large && full))?;
         let file = pending.files.remove(position)?;
         pending.large_active += usize::from(file.large);
         Some(file)
@@ -106,12 +124,23 @@ pub fn start(
     on_event: impl Fn(Event) + Send + Sync + 'static,
 ) -> JobHandle {
     let cancel = Arc::new(AtomicBool::new(false));
-    let handle = JobHandle { cancel: cancel.clone() };
+    let handle = JobHandle {
+        cancel: cancel.clone(),
+    };
     std::thread::spawn(move || {
         // 同批次已分配的名稱；提交時撞名重新取序號也會登記在這裡
         let res = Reservations::default();
-        let outputs = output::plan_outputs_for(&inputs, out_dir.as_deref(), conflict, format, &res, output::path_exists);
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build();
+        let outputs = output::plan_outputs_for(
+            &inputs,
+            out_dir.as_deref(),
+            conflict,
+            format,
+            &res,
+            output::path_exists,
+        );
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.max(1))
+            .build();
         let convert_one = |i: usize| {
             let (input, output) = (&inputs[i], &outputs[i]);
             if cancel.load(Ordering::Relaxed) {
@@ -121,7 +150,12 @@ pub fn start(
             let target = match output {
                 Ok(t) => t,
                 Err(existing) => {
-                    on_event(Event::Finished(i, Status::Skipped { output: existing.clone() }));
+                    on_event(Event::Finished(
+                        i,
+                        Status::Skipped {
+                            output: existing.clone(),
+                        },
+                    ));
                     return;
                 }
             };
@@ -167,7 +201,13 @@ mod tests {
 
     #[test]
     fn large_files_are_limited_while_small_files_keep_going() {
-        let sizes = [LARGE_FILE_BYTES, LARGE_FILE_BYTES, LARGE_FILE_BYTES, LARGE_FILE_BYTES - 1, 0];
+        let sizes = [
+            LARGE_FILE_BYTES,
+            LARGE_FILE_BYTES,
+            LARGE_FILE_BYTES,
+            LARGE_FILE_BYTES - 1,
+            0,
+        ];
         let queue = Queue::new(sizes.into_iter());
         let next = || queue.next().map(|file| file.index);
         let first = queue.next().expect("第一個大檔");

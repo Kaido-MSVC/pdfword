@@ -36,8 +36,19 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        Settings { version: VERSION, last_input_dir: None, output_dir: None, theme: 0, conflict: 0, output_mode: DEFAULT_OUTPUT_MODE, glass: true, threads: cpus.clamp(1, 4) as i32 }
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        Settings {
+            version: VERSION,
+            last_input_dir: None,
+            output_dir: None,
+            theme: 0,
+            conflict: 0,
+            output_mode: DEFAULT_OUTPUT_MODE,
+            glass: true,
+            threads: cpus.clamp(1, 4) as i32,
+        }
     }
 }
 
@@ -112,7 +123,11 @@ mod tests {
 
     #[test]
     fn roundtrip_and_missing_fields() {
-        let s = Settings { output_dir: Some(PathBuf::from("D:/輸出")), theme: 2, ..Default::default() };
+        let s = Settings {
+            output_dir: Some(PathBuf::from("D:/輸出")),
+            theme: 2,
+            ..Default::default()
+        };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(s, back);
         // 舊版設定檔缺欄位時用預設值

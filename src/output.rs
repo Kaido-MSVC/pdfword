@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 輸出檔已存在時的處理方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,9 +103,19 @@ impl Target {
     /// 直接指定輸出路徑（命令列工具用）
     pub fn exact(path: &Path, conflict: Conflict) -> Target {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "output".into());
         let format = Format::from_path(path).unwrap_or_default();
-        Target { path: path.to_path_buf(), dir, stem, conflict, format, replace: conflict == Conflict::Overwrite && format.can_overwrite() }
+        Target {
+            path: path.to_path_buf(),
+            dir,
+            stem,
+            conflict,
+            format,
+            replace: conflict == Conflict::Overwrite && format.can_overwrite(),
+        }
     }
 
     /// 提交時撞名是否略過，不改用序號。
@@ -136,7 +146,13 @@ impl Reservations {
     }
 
     /// 取得第一個未被預留且不存在的序號名稱並預留
-    fn next_numbered(&self, dir: &Path, stem: &str, format: Format, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
+    fn next_numbered(
+        &self,
+        dir: &Path,
+        stem: &str,
+        format: Format,
+        exists: &dyn Fn(&Path) -> bool,
+    ) -> PathBuf {
         let mut set = self.lock();
         let mut n = 1u32;
         loop {
@@ -174,8 +190,13 @@ pub fn plan_outputs_for(
     inputs
         .iter()
         .map(|input| {
-            let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
-            let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
+            let dir = out_dir
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
+            let stem = input
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "output".into());
             let base = dir.join(format!("{stem}.{}", format.extension()));
             let found = existing(&base, format, &exists);
             if let (Conflict::Skip, Some(found)) = (conflict, &found) {
@@ -184,7 +205,8 @@ pub fn plan_outputs_for(
             let overwrite = conflict == Conflict::Overwrite && format.can_overwrite();
             let base_free = {
                 let mut set = res.lock();
-                let free = (overwrite || found.is_none()) && names(&base, format).all(|name| !set.contains(&key(&name)));
+                let free = (overwrite || found.is_none())
+                    && names(&base, format).all(|name| !set.contains(&key(&name)));
                 if free {
                     set.extend(names(&base, format).map(|name| key(&name)));
                 }
@@ -195,7 +217,14 @@ pub fn plan_outputs_for(
             } else {
                 (res.next_numbered(&dir, &stem, format, &exists), false)
             };
-            Ok(Target { path, dir, stem, conflict, format, replace })
+            Ok(Target {
+                path,
+                dir,
+                stem,
+                conflict,
+                format,
+                replace,
+            })
         })
         .collect()
 }
@@ -278,7 +307,7 @@ impl Drop for TempFile {
 #[cfg(windows)]
 pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let wide = |p: &Path| {
         let mut units: Vec<u16> = p.as_os_str().encode_wide().collect();
         if units.contains(&0) {
@@ -295,7 +324,11 @@ pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     // SAFETY: 兩個指標各自指向有效的 Vec<u16>，以單一 NUL 結尾。
     // Vec 在同步呼叫返回前皆存活且不會被更動，Win32 只讀取路徑且不保留指標。
     let ok = unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) };
-    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// 非 Windows：hard link 在目標存在時會失敗，成功後再刪除來源
@@ -307,7 +340,12 @@ pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// 提交 DOCX 或 ODT 的暫存檔到目標。`exists` 用來挑選重試用的序號名稱。
-pub fn commit(tmp: TempFile, target: &Target, res: &Reservations, exists: impl Fn(&Path) -> bool) -> io::Result<Committed> {
+pub fn commit(
+    tmp: TempFile,
+    target: &Target,
+    res: &Reservations,
+    exists: impl Fn(&Path) -> bool,
+) -> io::Result<Committed> {
     if target.replace {
         // 使用者明確選擇覆寫
         tmp.replace(&target.path)?;
@@ -357,25 +395,53 @@ mod tests {
     }
 
     fn paths(v: &[Result<Target, PathBuf>]) -> Vec<Result<PathBuf, PathBuf>> {
-        v.iter().map(|r| r.as_ref().map(|t| t.path.clone()).map_err(Clone::clone)).collect()
+        v.iter()
+            .map(|r| r.as_ref().map(|t| t.path.clone()).map_err(Clone::clone))
+            .collect()
     }
 
-    fn plan(ins: &[PathBuf], dir: &str, c: Conflict, exists: impl Fn(&Path) -> bool) -> Vec<Result<PathBuf, PathBuf>> {
-        paths(&plan_outputs(ins, Some(Path::new(dir)), c, &Reservations::default(), exists))
+    fn plan(
+        ins: &[PathBuf],
+        dir: &str,
+        c: Conflict,
+        exists: impl Fn(&Path) -> bool,
+    ) -> Vec<Result<PathBuf, PathBuf>> {
+        paths(&plan_outputs(
+            ins,
+            Some(Path::new(dir)),
+            c,
+            &Reservations::default(),
+            exists,
+        ))
     }
 
     #[test]
     fn same_folder_by_default() {
-        let out = plan_outputs(&[p("C:/a/報告.pdf")], None, Conflict::Rename, &Reservations::default(), |_| false);
+        let out = plan_outputs(
+            &[p("C:/a/報告.pdf")],
+            None,
+            Conflict::Rename,
+            &Reservations::default(),
+            |_| false,
+        );
         assert_eq!(out[0].as_ref().unwrap().path, p("C:/a/報告.docx"));
     }
 
     #[test]
     fn rename_when_exists_and_within_batch() {
         // 模擬 Windows 不分大小寫的檔案系統：D:/out/x.docx 已存在
-        let exists = |q: &Path| q.to_string_lossy().to_lowercase().replace('\\', "/") == "d:/out/x.docx";
-        let out = plan(&[p("C:/a/x.pdf"), p("C:/b/X.pdf")], "D:/out", Conflict::Rename, exists);
-        assert_eq!(out, vec![Ok(p("D:/out/x (1).docx")), Ok(p("D:/out/X (2).docx"))]);
+        let exists =
+            |q: &Path| q.to_string_lossy().to_lowercase().replace('\\', "/") == "d:/out/x.docx";
+        let out = plan(
+            &[p("C:/a/x.pdf"), p("C:/b/X.pdf")],
+            "D:/out",
+            Conflict::Rename,
+            exists,
+        );
+        assert_eq!(
+            out,
+            vec![Ok(p("D:/out/x (1).docx")), Ok(p("D:/out/X (2).docx"))]
+        );
     }
 
     #[test]
@@ -383,8 +449,14 @@ mod tests {
         let exists = |q: &Path| q.ends_with("x.docx");
         let ins = [p("C:/a/x.pdf"), p("C:/b/x.pdf")];
         // 覆寫只取代原始檔名；同批次第二個改用序號
-        assert_eq!(plan(&ins, "D:/o", Conflict::Overwrite, exists), vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (1).docx"))]);
-        assert_eq!(plan(&ins, "D:/o", Conflict::Skip, exists), vec![Err(p("D:/o/x.docx")), Err(p("D:/o/x.docx"))]);
+        assert_eq!(
+            plan(&ins, "D:/o", Conflict::Overwrite, exists),
+            vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (1).docx"))]
+        );
+        assert_eq!(
+            plan(&ins, "D:/o", Conflict::Skip, exists),
+            vec![Err(p("D:/o/x.docx")), Err(p("D:/o/x.docx"))]
+        );
     }
 
     /// 情境一：同批兩個同名 PDF，磁碟上都沒有輸出檔
@@ -392,7 +464,11 @@ mod tests {
     fn batch_duplicates_all_modes() {
         let ins = [p("C:/a/x.pdf"), p("C:/b/x.pdf")];
         for c in [Conflict::Rename, Conflict::Overwrite, Conflict::Skip] {
-            assert_eq!(plan(&ins, "D:/o", c, |_| false), vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (1).docx"))], "{c:?}");
+            assert_eq!(
+                plan(&ins, "D:/o", c, |_| false),
+                vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (1).docx"))],
+                "{c:?}"
+            );
         }
     }
 
@@ -402,7 +478,11 @@ mod tests {
         let ins = [p("C:/a/x.pdf"), p("C:/b/x.pdf")];
         let exists = |q: &Path| q.ends_with("x (1).docx");
         for c in [Conflict::Rename, Conflict::Overwrite, Conflict::Skip] {
-            assert_eq!(plan(&ins, "D:/o", c, exists), vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (2).docx"))], "{c:?}");
+            assert_eq!(
+                plan(&ins, "D:/o", c, exists),
+                vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (2).docx"))],
+                "{c:?}"
+            );
         }
     }
 
@@ -411,22 +491,53 @@ mod tests {
         let plan = |conflict, existing: &'static [&str]| {
             let ins = [p("C:/a/x.pdf"), p("C:/b/x.pdf")];
             let exists = move |q: &Path| existing.iter().any(|name| q.ends_with(name));
-            paths(&plan_outputs_for(&ins, Some(Path::new("D:/o")), conflict, Format::Markdown, &Reservations::default(), exists))
+            paths(&plan_outputs_for(
+                &ins,
+                Some(Path::new("D:/o")),
+                conflict,
+                Format::Markdown,
+                &Reservations::default(),
+                exists,
+            ))
         };
-        let numbered = |first: u32, second: u32| vec![Ok(p(&format!("D:/o/x ({first}).md"))), Ok(p(&format!("D:/o/x ({second}).md")))];
+        let numbered = |first: u32, second: u32| {
+            vec![
+                Ok(p(&format!("D:/o/x ({first}).md"))),
+                Ok(p(&format!("D:/o/x ({second}).md"))),
+            ]
+        };
         for taken in [&["x.md"][..], &["x.files"], &["x.md", "x.files"]] {
             // 覆寫模式也不取代
             for conflict in [Conflict::Rename, Conflict::Overwrite] {
-                assert_eq!(plan(conflict, taken), numbered(1, 2), "{conflict:?} {taken:?}");
+                assert_eq!(
+                    plan(conflict, taken),
+                    numbered(1, 2),
+                    "{conflict:?} {taken:?}"
+                );
             }
-            assert_eq!(plan(Conflict::Skip, taken), vec![Err(p("D:/o").join(taken[0])); 2]);
+            assert_eq!(
+                plan(Conflict::Skip, taken),
+                vec![Err(p("D:/o").join(taken[0])); 2]
+            );
         }
         // 序號名稱同樣兩者一起看
-        assert_eq!(plan(Conflict::Rename, &["x.files", "x (1).files", "x (3).md"]), numbered(2, 4));
-        assert_eq!(plan(Conflict::Skip, &["x (1).files"]), vec![Ok(p("D:/o/x.md")), Ok(p("D:/o/x (2).md"))]);
+        assert_eq!(
+            plan(Conflict::Rename, &["x.files", "x (1).files", "x (3).md"]),
+            numbered(2, 4)
+        );
+        assert_eq!(
+            plan(Conflict::Skip, &["x (1).files"]),
+            vec![Ok(p("D:/o/x.md")), Ok(p("D:/o/x (2).md"))]
+        );
         assert!(!Target::exact(&p("D:/o/x.md"), Conflict::Overwrite).replace);
         // 其他格式不受 .files 影響
-        let docx = plan_outputs(&[p("C:/a/x.pdf")], None, Conflict::Skip, &Reservations::default(), |q| q.ends_with("x.files"));
+        let docx = plan_outputs(
+            &[p("C:/a/x.pdf")],
+            None,
+            Conflict::Skip,
+            &Reservations::default(),
+            |q| q.ends_with("x.files"),
+        );
         assert_eq!(paths(&docx), vec![Ok(p("C:/a/x.docx"))]);
     }
 
@@ -446,7 +557,16 @@ mod tests {
     }
 
     fn leftovers(dir: &Path) -> usize {
-        fs::read_dir(dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp.docx")).count()
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp.docx")
+            })
+            .count()
     }
 
     fn read(p: &Path) -> String {
@@ -464,7 +584,8 @@ mod tests {
             let plan = plan_outputs(&ins, Some(&d), c, &res, path_exists);
             for (i, t) in plan.iter().enumerate() {
                 let t = t.as_ref().unwrap();
-                let got = commit(write_tmp(&t.path, &format!("新{i}")), t, &res, path_exists).unwrap();
+                let got =
+                    commit(write_tmp(&t.path, &format!("新{i}")), t, &res, path_exists).unwrap();
                 assert!(matches!(got, Committed::Saved(_)), "{c:?}: {got:?}");
             }
             assert_eq!(read(&d.join("x (1).docx")), "原有", "{c:?}");
@@ -481,7 +602,9 @@ mod tests {
         for c in [Conflict::Rename, Conflict::Overwrite, Conflict::Skip] {
             let d = temp_dir(&format!("race-{c:?}"));
             let res = Reservations::default();
-            let t = plan_outputs(&[p("C:/a/x.pdf")], Some(&d), c, &res, path_exists).remove(0).unwrap();
+            let t = plan_outputs(&[p("C:/a/x.pdf")], Some(&d), c, &res, path_exists)
+                .remove(0)
+                .unwrap();
             let tmp = write_tmp(&t.path, "新");
             fs::write(d.join("x.docx"), "別人的").unwrap();
             let got = commit(tmp, &t, &res, path_exists).unwrap();
@@ -512,11 +635,20 @@ mod tests {
     fn overwrite_numbered_never_replaces() {
         let d = temp_dir("ow-numbered");
         let res = Reservations::default();
-        let plan = plan_outputs(&[p("C:/a/x.pdf"), p("C:/b/x.pdf")], Some(&d), Conflict::Overwrite, &res, path_exists);
+        let plan = plan_outputs(
+            &[p("C:/a/x.pdf"), p("C:/b/x.pdf")],
+            Some(&d),
+            Conflict::Overwrite,
+            &res,
+            path_exists,
+        );
         let t = plan[1].as_ref().unwrap();
         let tmp = write_tmp(&t.path, "新");
         fs::write(d.join("x (1).docx"), "別人的").unwrap();
-        assert_eq!(commit(tmp, t, &res, path_exists).unwrap(), Committed::Saved(d.join("x (2).docx")));
+        assert_eq!(
+            commit(tmp, t, &res, path_exists).unwrap(),
+            Committed::Saved(d.join("x (2).docx"))
+        );
         assert_eq!(read(&d.join("x (1).docx")), "別人的");
         assert_eq!(leftovers(&d), 0);
         let _ = fs::remove_dir_all(&d);

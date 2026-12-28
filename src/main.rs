@@ -492,7 +492,11 @@ fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
         }
         Status::Skipped { output } => {
             let pictures = output.extension().is_some_and(|kind| kind == "files");
-            let name = if pictures { "圖片資料夾" } else { "輸出檔" };
+            let name = if pictures {
+                "圖片資料夾"
+            } else {
+                "輸出檔"
+            };
             let text = format!("略過（{name}已存在）");
             (4, text, String::new(), Some(output))
         }
@@ -858,11 +862,9 @@ mod tests {
             .collect();
         assert_eq!(names, ["DOCX", "ODT", "Markdown"]);
 
-        for (index, (mode, format)) in (0..).zip([
-            (3, Format::Docx),
-            (4, Format::Odt),
-            (5, Format::Markdown),
-        ]) {
+        for (index, (mode, format)) in
+            (0..).zip([(3, Format::Docx), (4, Format::Odt), (5, Format::Markdown)])
+        {
             assert_eq!(output_mode(index), mode);
             assert_eq!(output_index(mode), index);
             assert_eq!(output_format(mode), format);

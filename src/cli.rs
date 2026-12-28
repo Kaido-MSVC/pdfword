@@ -7,7 +7,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-const MARKDOWN_EXISTS: &str = "輸出檔或同名的 .files 圖片資料夾已存在。Markdown 不覆寫既有檔案，請改用其他檔名";
+const MARKDOWN_EXISTS: &str =
+    "輸出檔或同名的 .files 圖片資料夾已存在。Markdown 不覆寫既有檔案，請改用其他檔名";
 
 /// 執行 PDF 轉換，由輸出的副檔名選擇格式。
 ///
@@ -36,7 +37,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         }
     }
     let [input, output] = paths.as_slice() else {
-        return Err("用法：pdfword-cli <輸入.pdf> <輸出.docx|輸出.odt|輸出.md> [--overwrite]".into());
+        return Err(
+            "用法：pdfword-cli <輸入.pdf> <輸出.docx|輸出.odt|輸出.md> [--overwrite]".into(),
+        );
     };
     let Some(format) = Format::from_path(output) else {
         return Err(convert::UNSUPPORTED_OUTPUT.into());

@@ -21,8 +21,18 @@ pub fn is_pdf(p: &Path) -> bool {
 }
 
 /// 掃描 `items`（檔案或資料夾）。`progress(已找到 PDF 數, 已檢查資料夾數)` 最多每 100 ms 呼叫一次。
-pub fn scan(items: Vec<PathBuf>, cancel: &AtomicBool, mut progress: impl FnMut(usize, usize)) -> ScanResult {
-    let mut st = State { res: ScanResult::default(), dirs: 0, last: Instant::now(), cancel, progress: &mut progress };
+pub fn scan(
+    items: Vec<PathBuf>,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, usize),
+) -> ScanResult {
+    let mut st = State {
+        res: ScanResult::default(),
+        dirs: 0,
+        last: Instant::now(),
+        cancel,
+        progress: &mut progress,
+    };
     for p in items {
         if st.stop() {
             break;
@@ -119,8 +129,16 @@ mod tests {
         fs::write(deep.join("too-deep.pdf"), "").unwrap();
         fs::write(d.join("sub").join("c.pdf"), "").unwrap();
 
-        let r = scan(vec![d.clone(), d.join("missing-folder-but-not-a-dir.txt")], &AtomicBool::new(false), |_, _| {});
-        let names: Vec<_> = r.found.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let r = scan(
+            vec![d.clone(), d.join("missing-folder-but-not-a-dir.txt")],
+            &AtomicBool::new(false),
+            |_, _| {},
+        );
+        let names: Vec<_> = r
+            .found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["a.pdf", "b.PDF", "c.pdf"]);
         assert_eq!(r.skipped, 1);
         assert!(!r.cancelled);
