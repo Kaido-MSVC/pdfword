@@ -68,8 +68,9 @@ pdfword 可在 Windows x64 離線批次轉換 PDF。這一版可以輸入密碼�
 | 圖形介面 | 通過。以封裝內的執行檔操作密碼視窗、套用到多個檔案、移除與清除清單。深色、淺色與毛玻璃效果以同一份程式碼的開發組建檢查。 |
 | 引擎輸出 | 通過。27 份測試 PDF 的 DOCX、ODT 與 Markdown，和直接使用 stardust-sea-pdf 0.12.0 的結果逐位元組相同。 |
 | 封裝內容 | 通過。MSI 與 ZIP 內的檔案相同，安裝規則和 v2.1.0 的 MSI 相同。 |
+| MSI 安裝 | 通過。使用者已實際安裝 MSI 並完成密碼轉換。 |
 
-未驗收的項目：以這一版的 MSI 實際安裝、升級與解除安裝，以及 exFAT 隨身碟。
+未驗收的項目：升級、解除安裝與 exFAT 隨身碟。
 
 `cargo audit` 列出 1 則漏洞：zbus 5.19.0 的 [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html)。它只存在於 Slint 的 Linux 相依，Windows 版沒有它。這一版沒有進行完整的安全審查。
 
@@ -141,7 +142,8 @@ Tested on Windows 11 on 2026-12-28. All encrypted test files are synthetic.
 | GUI | Passed. The packaged executable was used for the password window, applying one password to several files, and removing and clearing list items. Dark, light, and glass appearances were checked in a development build of the same code. |
 | Engine output | Passed. DOCX, ODT, and Markdown output for 27 test PDFs is byte-for-byte identical to using stardust-sea-pdf 0.12.0 directly. |
 | Package contents | Passed. The MSI and ZIP contain the same files, and the installation rules match the v2.1.0 MSI. |
+| MSI installation | Passed. The user installed the MSI and completed password conversion. |
 
-Not tested: installing, upgrading, and uninstalling with this MSI, and exFAT drives.
+Not tested: upgrading, uninstalling, and exFAT drives.
 
 `cargo audit` reports 1 vulnerability: [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) in zbus 5.19.0. It exists only in Slint's Linux dependencies and is not part of the Windows version. No full security review was performed for this version.
