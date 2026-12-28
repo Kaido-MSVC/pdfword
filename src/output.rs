@@ -4,6 +4,7 @@
 //! - 序號名稱「檔名 (n).docx」在所有模式下都會避開磁碟上已存在的檔案與同批次已分配的名稱。
 //! - 只有「覆寫」模式、且目標是原始檔名時，才允許取代既有檔案。
 //! - 其他情況一律以不取代既有檔的方式提交；提交時才發現撞名，略過模式就略過，其餘取下一個序號重試。
+//! - 清單中其他檔案先前寫出的輸出視同同批次已分配的名稱，重試時不會覆寫或略過。
 //! - Markdown 的圖片放在旁邊的「檔名.files」資料夾，兩者任一存在就視為同名。Markdown 不覆寫，「覆寫」模式也改用序號。
 
 use std::collections::HashSet;
@@ -145,6 +146,17 @@ impl Reservations {
         self.set.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 登記其他來源已寫出的輸出，讓後續的批次視同同批次的名稱。Markdown 包含圖片資料夾。
+    pub(crate) fn reserve(&self, output: &Path) {
+        let format = Format::from_path(output).unwrap_or_default();
+        self.lock()
+            .extend(names(output, format).map(|name| key(&name)));
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.lock().contains(&key(path))
+    }
+
     /// 取得第一個未被預留且不存在的序號名稱並預留
     fn next_numbered(
         &self,
@@ -199,7 +211,10 @@ pub fn plan_outputs_for(
                 .unwrap_or_else(|| "output".into());
             let base = dir.join(format!("{stem}.{}", format.extension()));
             let found = existing(&base, format, &exists);
-            if let (Conflict::Skip, Some(found)) = (conflict, &found) {
+            // 已預留的名稱屬於清單中的其他來源，改用序號而不是略過
+            if let (Conflict::Skip, Some(found)) = (conflict, &found)
+                && !res.contains(found)
+            {
                 return Err(found.clone());
             }
             let overwrite = conflict == Conflict::Overwrite && format.can_overwrite();
@@ -483,6 +498,36 @@ mod tests {
                 vec![Ok(p("D:/o/x.docx")), Ok(p("D:/o/x (2).docx"))],
                 "{c:?}"
             );
+        }
+    }
+
+    /// 清單中其他來源已寫出 x.docx，之後單獨重試另一個 x.pdf
+    #[test]
+    fn reserved_output_of_another_source_is_numbered_in_all_modes() {
+        let exists = |q: &Path| q.ends_with("x.docx") || q.ends_with("x.md");
+        for (format, output) in [
+            (Format::Docx, "D:/o/x.docx"),
+            (Format::Markdown, "D:/o/x.md"),
+        ] {
+            for conflict in [Conflict::Rename, Conflict::Overwrite, Conflict::Skip] {
+                let res = Reservations::default();
+                res.reserve(Path::new(output));
+                let planned = plan_outputs_for(
+                    &[p("C:/b/x.pdf")],
+                    Some(Path::new("D:/o")),
+                    conflict,
+                    format,
+                    &res,
+                    exists,
+                );
+                let target = planned[0].as_ref().unwrap();
+                assert_eq!(
+                    target.path,
+                    p(&format!("D:/o/x (1).{}", format.extension())),
+                    "{conflict:?}"
+                );
+                assert!(!target.replace);
+            }
         }
     }
 

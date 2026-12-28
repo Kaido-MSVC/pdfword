@@ -2,16 +2,17 @@
 
 use pdfword::convert::Review;
 use pdfword::extract::Protection;
-use pdfword::job::{self, Conflict, Event, JobHandle, Status};
+use pdfword::job::{self, Conflict, Event, JobHandle, Request, Status};
 use pdfword::output::Format;
 use pdfword::scan;
 use pdfword::settings::{DEFAULT_OUTPUT_MODE, Settings};
 use slint::language::ColorScheme;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use stardust_sea_pdf::Password;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +39,7 @@ use generated_ui::{AppWindow, FileRow};
 
 const LICENSES: &str = "\
 Slint 1.19.1 — Slint Royalty-free License 2.0
-stardust-sea-pdf 0.10.0（PDF 解析與 DOCX、ODT、Markdown 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
+stardust-sea-pdf 0.12.0（PDF 解析與 DOCX、ODT、Markdown 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
 jpeg-encoder 0.6.1（MIT / Apache-2.0 及 IJG）
 This software is based in part on the work of the Independent JPEG Group.
 rayon 1.12.0 — MIT / Apache-2.0
@@ -49,6 +50,23 @@ serde、serde_json — MIT / Apache-2.0
 
 /// 選單列提示顯示的時間。
 const MENU_HINT_DURATION: Duration = Duration::from_secs(10);
+
+/// 清單列的 `lock`：輸入密碼後可以重新轉換的原因，與 `app.slint` 相同。
+const UNLOCKED: i32 = 0;
+const NEEDS_PASSWORD: i32 = 1;
+const COPYING_PROHIBITED: i32 = 2;
+
+/// 清單列的狀態：密碼太長，沒有嘗試轉換。
+const PASSWORD_TOO_LONG: i32 = 10;
+
+/// 密碼要用在哪些檔案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// 只有對話方塊顯示的檔案。
+    Shown,
+    /// 加上所有需要密碼才能開啟的檔案，不含禁止複製的檔案。
+    AllLocked,
+}
 
 struct App {
     ui: slint::Weak<AppWindow>,
@@ -64,7 +82,14 @@ struct App {
     scan: RefCell<Option<Arc<AtomicBool>>>,
     /// 最近一筆實際寫出的輸出檔（開啟輸出資料夾用）
     last_output: RefCell<Option<PathBuf>>,
-    last_mode: Cell<Option<i32>>,
+    /// 本次批次的輸出格式設定值
+    batch_mode: Cell<i32>,
+    /// 各列完成轉換時的輸出格式設定值
+    converted: RefCell<Vec<Option<i32>>>,
+    /// 清單中的來源與寫出的輸出，用來避免其他來源覆寫。移除單一檔案時保留，清除清單時清空
+    written: RefCell<Vec<(PathBuf, PathBuf)>>,
+    /// 密碼對話方塊顯示的清單列
+    password_row: Cell<usize>,
     /// 本次執行已提示過選單列要重新啟動才會更新
     menu_hint_shown: Cell<bool>,
 }
@@ -157,9 +182,11 @@ impl App {
                     progress: 0.0,
                     state: 0,
                     review: 0,
+                    lock: UNLOCKED,
                 });
                 paths.push(p);
                 self.outputs.borrow_mut().push(None);
+                self.converted.borrow_mut().push(None);
                 added += 1;
             }
         }
@@ -180,6 +207,7 @@ impl App {
         if i < self.rows.row_count() {
             self.rows.remove(i);
             self.paths.borrow_mut().remove(i);
+            self.converted.borrow_mut().remove(i);
             let mut outputs = self.outputs.borrow_mut();
             if let Some(removed) = outputs.remove(i) {
                 let mut last = self.last_output.borrow_mut();
@@ -189,6 +217,7 @@ impl App {
             }
             self.ui()
                 .set_can_open_output(outputs.iter().any(Option::is_some));
+            self.update_password_button();
         }
         self.ui().set_selected_index(-1);
     }
@@ -197,11 +226,14 @@ impl App {
         self.rows.set_vec(Vec::new());
         self.paths.borrow_mut().clear();
         self.outputs.borrow_mut().clear();
+        self.converted.borrow_mut().clear();
+        self.written.borrow_mut().clear();
         self.last_output.replace(None);
         let ui = self.ui();
         ui.set_selected_index(-1);
         ui.set_total_progress(0.0);
         ui.set_can_open_output(false);
+        self.update_password_button();
     }
 
     fn save_settings_from_ui(&self) {
@@ -251,17 +283,27 @@ impl App {
     fn start(&self) {
         let ui = self.ui();
         let selection = output_mode(ui.get_output_index());
-        let changed = self.last_mode.get() != Some(selection);
-        let todo: Vec<usize> = (0..self.rows.row_count())
-            .filter(|&i| changed || self.rows.row_data(i).is_some_and(|r| r.state != 2))
-            .collect();
+        let todo: Vec<usize> = {
+            let converted = self.converted.borrow();
+            (0..self.rows.row_count())
+                .filter(|&i| converted.get(i) != Some(&Some(selection)))
+                .collect()
+        };
         if todo.is_empty() {
             ui.set_status("清單中的檔案都已轉換完成。".into());
             return;
         }
+        self.convert(todo, None);
+    }
+
+    /// 轉換指定的清單列，沿用目前的輸出格式、資料夾與同名處理。
+    fn convert(&self, todo: Vec<usize>, password: Option<Password>) {
+        let ui = self.ui();
+        let selection = output_mode(ui.get_output_index());
         for &i in &todo {
             self.set_row(i, |r| {
                 r.state = 0;
+                r.review = 0;
                 r.progress = 0.0;
                 r.status = "等待轉換".into();
                 r.details = SharedString::new();
@@ -271,6 +313,7 @@ impl App {
             .iter()
             .map(|&i| self.paths.borrow()[i].clone())
             .collect();
+        let reserved = written_by_others(&self.written.borrow(), &inputs);
         *self.batch.borrow_mut() = todo;
         let s = self.settings.borrow().clone();
         let conflict = match ui.get_conflict_mode() {
@@ -283,18 +326,81 @@ impl App {
         ui.set_status(format!("正在轉換 {} 個檔案…", inputs.len()).into());
 
         let weak = self.ui.clone();
-        self.last_mode.set(Some(selection));
+        self.batch_mode.set(selection);
         let handle = job::start(
-            inputs,
-            s.output_dir.clone(),
-            conflict,
-            ui.get_threads().max(1) as usize,
-            output_format(selection),
+            Request {
+                inputs,
+                out_dir: s.output_dir.clone(),
+                conflict,
+                threads: ui.get_threads().max(1) as usize,
+                format: output_format(selection),
+                password,
+                reserved,
+            },
             move |e| {
                 let _ = weak.upgrade_in_event_loop(move |_| app().on_event(e));
             },
         );
         *self.job.borrow_mut() = Some(handle);
+    }
+
+    fn locks(&self) -> Vec<i32> {
+        self.rows.iter().map(|row| row.lock).collect()
+    }
+
+    fn update_password_button(&self) {
+        let locked = self.rows.iter().any(|row| row.lock != UNLOCKED);
+        self.ui().set_can_enter_password(locked);
+    }
+
+    /// 開啟密碼對話方塊。選取的檔案不需要密碼時，改用清單中第一個需要的檔案。
+    fn enter_password(&self) {
+        let ui = self.ui();
+        if ui.get_running() || ui.get_scanning() || ui.get_password_open() {
+            return;
+        }
+        let locks = self.locks();
+        let selected = usize::try_from(ui.get_selected_index()).ok();
+        let Some(row) = locked_row(&locks, selected) else {
+            return;
+        };
+        let Some(file) = self.rows.row_data(row) else {
+            return;
+        };
+        self.password_row.set(row);
+        if let Ok(index) = i32::try_from(row) {
+            ui.set_selected_index(index);
+        }
+        let others = password_targets(&locks, row, Scope::AllLocked).len() - 1;
+        ui.set_password_others(i32::try_from(others).unwrap_or(i32::MAX));
+        ui.set_password_file(file);
+        ui.set_password_open(true);
+    }
+
+    /// 以輸入的密碼重新轉換。回傳要顯示在對話方塊的錯誤，空字串表示已開始。
+    fn submit_password(&self, text: &str, scope: Scope) -> SharedString {
+        let ui = self.ui();
+        if ui.get_running() || ui.get_scanning() {
+            return "目前無法轉換，請稍後再試。".into();
+        }
+        let targets = password_targets(&self.locks(), self.password_row.get(), scope);
+        if targets.is_empty() {
+            return "檔案已不在清單中。".into();
+        }
+        let Ok(password) = Password::new(text) else {
+            let limit = Password::MAX_BYTES;
+            for i in targets {
+                self.set_row(i, |r| {
+                    r.state = PASSWORD_TOO_LONG;
+                    r.status = "未轉換：密碼太長".into();
+                    r.details = format!("密碼太長，上限為 {limit} 位元組").into();
+                });
+            }
+            return format!("密碼太長，上限為 {limit} 位元組（中文每個字通常占 3 位元組）。")
+                .into();
+        };
+        self.convert(targets, Some(password));
+        SharedString::new()
     }
 
     fn on_event(&self, e: Event) {
@@ -323,14 +429,21 @@ impl App {
                     Status::Done { review, .. } => review_code(*review),
                     _ => 0,
                 };
+                let lock = lock_after(&st);
                 let (state, text, details, output) = describe(st);
                 if state == 2 {
                     self.last_output.replace(output.clone());
+                    if let Some(output) = &output {
+                        let source = self.paths.borrow()[i].clone();
+                        self.written.borrow_mut().push((source, output.clone()));
+                    }
                 }
+                self.converted.borrow_mut()[i] = (state == 2).then(|| self.batch_mode.get());
                 self.outputs.borrow_mut()[i] = output;
                 self.set_row(i, |r| {
                     r.state = state;
                     r.review = review;
+                    r.lock = lock.unwrap_or(r.lock);
                     r.progress = if state == 2 { 1.0 } else { r.progress };
                     r.status = SharedString::from(text);
                     r.details = SharedString::from(details);
@@ -380,6 +493,8 @@ impl App {
                     (count(6), "需要密碼"),
                     (count(7), "加密方式不支援"),
                     (count(8), "禁止複製"),
+                    (count(9), "密碼不正確"),
+                    (count(11), "密碼不正確或禁止複製"),
                 ]);
                 if !protected.is_empty() {
                     msg.push_str("，未轉換：");
@@ -387,6 +502,10 @@ impl App {
                 }
                 if rows.iter().any(|r| !r.details.is_empty()) {
                     msg += "。選取檔案可查看警告或原因";
+                }
+                self.update_password_button();
+                if ui.get_can_enter_password() {
+                    msg += "。按「輸入密碼…」可重新轉換需要密碼的檔案";
                 }
                 ui.set_status(format!("{msg}。").into());
                 ui.set_can_open_output(self.outputs.borrow().iter().any(Option::is_some));
@@ -422,6 +541,55 @@ impl App {
             self.ui()
                 .set_status("找不到輸出檔所在的資料夾，可能已被移動或刪除。".into());
         }
+    }
+}
+
+/// 路徑是否相同，不分大小寫。
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// 不在 `inputs` 中的來源先前寫出的輸出。同一來源重新轉換時仍依同名處理的設定。
+fn written_by_others(written: &[(PathBuf, PathBuf)], inputs: &[PathBuf]) -> Vec<PathBuf> {
+    written
+        .iter()
+        .filter(|(source, _)| !inputs.iter().any(|input| same_path(input, source)))
+        .map(|(_, output)| output.clone())
+        .collect()
+}
+
+/// 對話方塊要處理的列：選取的列，或第一個輸入密碼後可以轉換的列。
+fn locked_row(locks: &[i32], selected: Option<usize>) -> Option<usize> {
+    let locked = |i: &usize| locks.get(*i).is_some_and(|&lock| lock != UNLOCKED);
+    selected
+        .filter(locked)
+        .or_else(|| (0..locks.len()).find(|i| locked(i)))
+}
+
+/// 使用這個密碼的列。
+fn password_targets(locks: &[i32], row: usize, scope: Scope) -> Vec<usize> {
+    (0..)
+        .zip(locks)
+        .filter(|&(i, &lock)| {
+            (i == row && lock != UNLOCKED) || (scope == Scope::AllLocked && lock == NEEDS_PASSWORD)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// 轉換後的 `lock`，`None` 表示不變：取消、略過或寫入失敗後仍可再輸入密碼。
+fn lock_after(status: &Status) -> Option<i32> {
+    match status {
+        Status::Done { .. } | Status::Protected(Protection::UnsupportedEncryption, _) => {
+            Some(UNLOCKED)
+        }
+        Status::Protected(Protection::PasswordRequired | Protection::IncorrectPassword, _) => {
+            Some(NEEDS_PASSWORD)
+        }
+        Status::Protected(Protection::CopyingProhibited | Protection::PasswordRejected, _) => {
+            Some(COPYING_PROHIBITED)
+        }
+        Status::Skipped { .. } | Status::Failed(_) | Status::Cancelled => None,
     }
 }
 
@@ -505,6 +673,8 @@ fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
                 Protection::PasswordRequired => (6, "未轉換：需要密碼"),
                 Protection::UnsupportedEncryption => (7, "未轉換：不支援的加密方式"),
                 Protection::CopyingProhibited => (8, "未轉換：禁止複製內容"),
+                Protection::IncorrectPassword => (9, "未轉換：密碼不正確"),
+                Protection::PasswordRejected => (11, "密碼不正確，或檔案禁止複製"),
             };
             (state, text.to_owned(), protection.message(format), None)
         }
@@ -664,7 +834,10 @@ fn main() -> Result<(), slint::PlatformError> {
         quit_when_done: RefCell::new(false),
         scan: RefCell::default(),
         last_output: RefCell::default(),
-        last_mode: Cell::default(),
+        batch_mode: Cell::default(),
+        converted: RefCell::default(),
+        written: RefCell::default(),
+        password_row: Cell::default(),
         menu_hint_shown: Cell::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(state));
@@ -698,7 +871,7 @@ fn main() -> Result<(), slint::PlatformError> {
         match ev {
             winit::event::WindowEvent::HoveredFile(_) => {
                 let a = app();
-                if !a.ui().get_running() && !a.ui().get_scanning() {
+                if !a.ui().get_running() && !a.ui().get_scanning() && !a.ui().get_password_open() {
                     a.ui().set_drag_hover(true);
                 }
             }
@@ -711,6 +884,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_status("轉換進行中，請完成後再加入檔案。".into());
                 } else if ui.get_scanning() {
                     ui.set_status("正在掃描資料夾，請完成或取消後再加入檔案。".into());
+                } else if ui.get_password_open() {
+                    ui.set_status("請先關閉密碼視窗，再加入檔案。".into());
                 } else {
                     a.add_paths([path.clone()]);
                 }
@@ -796,6 +971,11 @@ fn bind_conversion_actions(ui: &AppWindow) {
     });
     ui.on_cancel_scan(|| app().cancel_scan());
     ui.on_open_output(|| app().open_output_folder());
+    ui.on_enter_password(|| app().enter_password());
+    ui.on_submit_password(|text, all| {
+        let scope = if all { Scope::AllLocked } else { Scope::Shown };
+        app().submit_password(&text, scope)
+    });
     ui.on_open_file(|i| {
         let a = app();
         let out = a.outputs.borrow().get(i as usize).cloned().flatten();
@@ -875,6 +1055,51 @@ mod tests {
         for invalid in [-1, 3] {
             assert_eq!(output_mode(invalid), DEFAULT_OUTPUT_MODE);
         }
+    }
+
+    #[test]
+    fn password_applies_to_the_chosen_rows_only() {
+        let locks = [UNLOCKED, NEEDS_PASSWORD, COPYING_PROHIBITED, NEEDS_PASSWORD];
+        assert_eq!(locked_row(&locks, Some(3)), Some(3));
+        for selected in [None, Some(0), Some(9)] {
+            assert_eq!(locked_row(&locks, selected), Some(1), "{selected:?}");
+        }
+        assert_eq!(locked_row(&[UNLOCKED], Some(0)), None);
+        assert_eq!(locked_row(&[], None), None);
+
+        assert_eq!(password_targets(&locks, 3, Scope::Shown), [3]);
+        assert_eq!(password_targets(&locks, 1, Scope::AllLocked), [1, 3]);
+        assert_eq!(password_targets(&locks, 2, Scope::AllLocked), [1, 2, 3]);
+        // 已完成或不在清單中的檔案不重新轉換
+        assert_eq!(password_targets(&locks, 0, Scope::Shown), [0; 0]);
+        assert_eq!(password_targets(&[], 1, Scope::AllLocked), [0; 0]);
+    }
+
+    #[test]
+    fn protected_states_are_told_apart() {
+        let cases = [
+            (Protection::PasswordRequired, 6, NEEDS_PASSWORD),
+            (Protection::UnsupportedEncryption, 7, UNLOCKED),
+            (Protection::CopyingProhibited, 8, COPYING_PROHIBITED),
+            (Protection::IncorrectPassword, 9, NEEDS_PASSWORD),
+            (Protection::PasswordRejected, 11, COPYING_PROHIBITED),
+        ];
+        for (protection, state, lock) in cases {
+            let status = Status::Protected(protection, Format::Docx);
+            assert_eq!(lock_after(&status), Some(lock), "{protection:?}");
+            assert_eq!(describe(status).0, state, "{protection:?}");
+        }
+        // 取消或失敗後仍可再輸入密碼
+        assert_eq!(lock_after(&Status::Cancelled), None);
+        assert_eq!(lock_after(&Status::Failed(String::new())), None);
+    }
+
+    #[test]
+    fn only_outputs_of_other_sources_are_reserved() {
+        let written = [("C:/a/x.pdf", "D:/x.docx"), ("C:/b/x.pdf", "D:/x (1).docx")]
+            .map(|(source, output)| (PathBuf::from(source), PathBuf::from(output)));
+        let reserved = written_by_others(&written, &[PathBuf::from("C:/B/X.pdf")]);
+        assert_eq!(reserved, [PathBuf::from("D:/x.docx")]);
     }
 
     #[test]

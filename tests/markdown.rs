@@ -1,6 +1,6 @@
 //! Markdown 輸出的批次流程、圖片引用與同名處理。
 
-use pdfword::job::{self, Conflict, Event, Status};
+use pdfword::job::{self, Conflict, Event, Request, Status};
 use pdfword::output::{Format, pictures_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,11 +22,15 @@ fn setup(test: &str) -> PathBuf {
 fn run(inputs: &[PathBuf], out: &Path, conflict: Conflict) -> Vec<Result<PathBuf, PathBuf>> {
     let (tx, rx) = mpsc::channel();
     let _job = job::start(
-        inputs.to_vec(),
-        Some(out.to_path_buf()),
-        conflict,
-        4,
-        Format::Markdown,
+        Request {
+            inputs: inputs.to_vec(),
+            out_dir: Some(out.to_path_buf()),
+            conflict,
+            threads: 4,
+            format: Format::Markdown,
+            password: None,
+            reserved: Vec::new(),
+        },
         move |event| {
             let _ = tx.send(event);
         },

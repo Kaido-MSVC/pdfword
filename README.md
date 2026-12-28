@@ -12,12 +12,19 @@ Markdown 採用 CommonMark 與 GFM 表格，有合併儲存格的表格改用 HT
 
 無法編輯的內容會轉成圖片並列出警告。正文旁的窄側欄會保留在原位置的文字框，可以編輯，但不隨正文移動。Markdown 則依垂直位置插在段落之間。
 
+需要密碼或禁止複製內容的 PDF，可在批次完成後按「輸入密碼…」重新轉換。依開啟方式：
+
+- 使用者密碼：可以轉換。檔案設有使用限制（例如禁止複製、修改或列印）時會列出警告，請確認你有權使用內容。
+- 擁有者密碼：可以轉換，沒有使用限制的警告。
+- 沒有輸入密碼：不需密碼就能開啟的檔案可以轉換，但禁止複製內容時不轉換，須輸入擁有者密碼。
+
+密碼只用於當次轉換，不會儲存。輸出的檔案沒有密碼保護。
+
 限制：
 
 - 不含 OCR，掃描 PDF 只會得到圖片。
 - 沒有框線的表格在 Markdown 中不會變成表格，欄位以空白分開。
-- 需要密碼才能開啟，或權限禁止複製內容的 PDF 不轉換。
-- 不需密碼的加密檔支援 RC4、AES-128 與 AES-256，不支援公開金鑰等其他加密方式。
+- 加密檔支援 RC4、AES-128 與 AES-256，不支援公開金鑰等其他加密方式。
 
 使用方式見 [使用說明](docs/使用說明.txt)，封裝內的檔名為 `USER-GUIDE.txt`。
 
@@ -27,7 +34,7 @@ Markdown 採用 CommonMark 與 GFM 表格，有合併儲存格的表格改用 HT
 
 從 [最新版本](https://github.com/Kaido-MSVC/pdfword/releases/latest) 下載 Windows x64 的 MSI 安裝程式、Portable ZIP，以及用來核對封包的 SHA256SUMS.txt。
 
-[v2.1.0 發布說明](docs/RELEASE-v2.1.0.md) 列出這一版的變更、驗收範圍及已知限制。舊版見 [Releases](https://github.com/Kaido-MSVC/pdfword/releases)，以及 [v2.0.0](docs/RELEASE-v2.0.0.md)、[v1.0.0](docs/RELEASE-v1.0.0.md) 與 [v0.1.1](docs/RELEASE-v0.1.1.md) 的發布說明。
+[v2.2.0 發布說明](docs/RELEASE-v2.2.0.md) 列出這一版的變更、驗收範圍及已知限制。舊版見 [Releases](https://github.com/Kaido-MSVC/pdfword/releases)，以及 [v2.1.0](docs/RELEASE-v2.1.0.md)、[v2.0.0](docs/RELEASE-v2.0.0.md)、[v1.0.0](docs/RELEASE-v1.0.0.md) 與 [v0.1.1](docs/RELEASE-v0.1.1.md) 的發布說明。
 
 由舊版升級時，MSI 會沿用原本的安裝位置，仍可在安裝畫面修改。v0.1.3 的自訂位置除外。
 
@@ -40,7 +47,7 @@ Markdown 採用 CommonMark 與 GFM 表格，有合併儲存格的表格改用 HT
 | 項目 | 採用 | 授權 |
 |---|---|---|
 | GUI | Slint 1.19.1（winit + femtovg/software 渲染） | Slint Royalty-free 2.0（需顯示 AboutSlint，已放在「說明 → 關於」） |
-| PDF 解析與 DOCX、ODT、Markdown 輸出 | [stardust-sea-pdf](https://github.com/Kaido-MSVC/stardust-sea-pdf) 0.10.0 | MIT；內含的 JPEG 元件另依 MIT／Apache-2.0 與 IJG |
+| PDF 解析與 DOCX、ODT、Markdown 輸出 | [stardust-sea-pdf](https://github.com/Kaido-MSVC/stardust-sea-pdf) 0.12.0 | MIT；內含的 JPEG 元件另依 MIT／Apache-2.0 與 IJG |
 | 平行處理 | rayon 1.12.0 | MIT/Apache-2.0 |
 | 檔案對話方塊 | rfd 0.18.0 | MIT |
 | 連結器 | LLVM lld-link 23（`.cargo/config.toml`），靜態 CRT | 建置工具，不散布 |
@@ -61,7 +68,7 @@ cargo test                            # 單元測試與整合測試
 pwsh -File scripts\build.ps1          # 產生 dist\pdfword-<版本>-portable-x64.zip 與 dist\pdfword-<版本>-x64.msi
 ```
 
-封裝隨附 `pdfword-cli.exe`。用法為 `pdfword-cli.exe "輸入.pdf" "輸出.docx"`，改用 `.odt` 或 `.md` 副檔名則輸出 ODT 或 Markdown。預設略過既有同名檔，需覆寫時加上 `--overwrite`。Markdown 不覆寫，`.md` 或 `.files` 資料夾已存在時回報錯誤。加上 `--version` 只顯示版本。
+封裝隨附 `pdfword-cli.exe`。用法為 `pdfword-cli.exe "輸入.pdf" "輸出.docx"`，改用 `.odt` 或 `.md` 副檔名則輸出 ODT 或 Markdown。預設略過既有同名檔，需覆寫時加上 `--overwrite`。Markdown 不覆寫，`.md` 或 `.files` 資料夾已存在時回報錯誤。加上 `--password-stdin` 會由標準輸入讀取一行 UTF-8 密碼，只去掉結尾的換行；密碼不能寫在參數裡。加上 `--version` 只顯示版本。
 
 ## 程式結構
 

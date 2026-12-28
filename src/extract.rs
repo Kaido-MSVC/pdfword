@@ -18,12 +18,16 @@ pub enum ExtractError {
 /// 沒有轉換受保護檔案的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
-    /// 需要密碼才能開啟。
+    /// 需要密碼才能開啟，而且沒有輸入密碼。
     PasswordRequired,
+    /// 需要密碼才能開啟，輸入的密碼不正確。
+    IncorrectPassword,
     /// 不支援的加密方式，例如公開金鑰或自訂的安全處理程式。
     UnsupportedEncryption,
     /// 檔案權限禁止複製內容。
     CopyingProhibited,
+    /// 不需密碼就能開啟但禁止複製內容，輸入的密碼沒有解除限制。
+    PasswordRejected,
 }
 
 impl Protection {
@@ -31,8 +35,13 @@ impl Protection {
     #[must_use]
     pub fn message(self, format: Format) -> String {
         match self {
-            Self::CopyingProhibited => format!("檔案的權限設定禁止複製內容，不允許轉成 {format}"),
-            Self::UnsupportedEncryption | Self::PasswordRequired => self.to_string(),
+            Self::CopyingProhibited => {
+                format!("檔案的權限設定禁止複製內容，不允許轉成 {format}。輸入擁有者密碼才能轉換")
+            }
+            Self::PasswordRequired
+            | Self::IncorrectPassword
+            | Self::UnsupportedEncryption
+            | Self::PasswordRejected => self.to_string(),
         }
     }
 }
@@ -40,9 +49,11 @@ impl Protection {
 impl std::fmt::Display for Protection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::PasswordRequired => "PDF 需要密碼才能開啟，無法轉換",
+            Self::PasswordRequired => "PDF 需要密碼才能開啟",
+            Self::IncorrectPassword => "密碼不正確",
             Self::UnsupportedEncryption => "PDF 使用不支援的加密方式，無法轉換",
-            Self::CopyingProhibited => "檔案的權限設定禁止複製內容，不允許轉換",
+            Self::CopyingProhibited => "檔案的權限設定禁止複製內容，輸入擁有者密碼才能轉換",
+            Self::PasswordRejected => "密碼不正確，或檔案禁止複製",
         })
     }
 }

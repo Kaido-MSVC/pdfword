@@ -2,7 +2,7 @@
 //!
 //! 只印出結果種類與時間，不印檔名與內文。
 
-use pdfword::job::{self, Conflict, Event, Status};
+use pdfword::job::{self, Conflict, Event, Request, Status};
 use pdfword::output::Format;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -30,11 +30,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel();
     let start = Instant::now();
     let handle = job::start(
-        inputs,
-        Some(out),
-        Conflict::Rename,
-        threads,
-        format,
+        Request {
+            inputs,
+            out_dir: Some(out),
+            conflict: Conflict::Rename,
+            threads,
+            format,
+            password: None,
+            reserved: Vec::new(),
+        },
         move |event| {
             let _ = tx.send(event);
         },

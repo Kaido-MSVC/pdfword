@@ -1,6 +1,6 @@
 [package]
 name = "pdfword"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "PDF 轉 DOCX、ODT 與 Markdown 批次轉換工具"
 license = "MIT"
@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 slint = { version = "=1.19.1", features = ["unstable-winit-030"] }
-stardust-sea-pdf = { git = "https://github.com/Kaido-MSVC/stardust-sea-pdf", tag = "v0.10.0" }
+stardust-sea-pdf = { git = "https://github.com/Kaido-MSVC/stardust-sea-pdf", tag = "v0.12.0" }
 rayon = "=1.12.0"
 rfd = "=0.18.0"
 serde = { version = "=1.0.229", features = ["derive"] }

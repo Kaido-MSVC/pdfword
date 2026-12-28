@@ -3,6 +3,7 @@
 use crate::extract::{self, ExtractError};
 use crate::output::{Committed, Format, Reservations, Target};
 use crate::stardust;
+use stardust_sea_pdf::Password;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -46,11 +47,14 @@ impl Outcome {
 
 /// 依輸出副檔名轉成 DOCX、ODT 或 Markdown。在新暫存檔寫出並確認完成後才提交。
 ///
+/// `password` 可以是使用者或擁有者密碼，不需要密碼的檔案不受影響。
+///
 /// # Errors
 /// 無法讀寫、輸出副檔名不支援、取消或提交失敗時回傳錯誤。
 pub fn convert_file(
     input: &Path,
     target: &Target,
+    password: Option<&Password>,
     res: &Reservations,
     cancel: &AtomicBool,
     progress: &(dyn Fn(f32) + Sync),
@@ -69,5 +73,5 @@ pub fn convert_file(
         return Err(ExtractError::Cancelled);
     }
     let source = extract::read_source(input)?;
-    stardust::convert(&source, format, target, res, cancel, progress)
+    stardust::convert(&source, format, target, password, res, cancel, progress)
 }

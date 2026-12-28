@@ -3,6 +3,7 @@
 use crate::convert::{self, Review};
 use crate::extract::{ExtractError, Protection};
 use crate::output::{self, Committed, Format, Reservations};
+use stardust_sea_pdf::Password;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +46,21 @@ impl JobHandle {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+/// 一次批次轉換的內容。
+#[derive(Debug)]
+pub struct Request {
+    pub inputs: Vec<PathBuf>,
+    /// `None` 表示存到各來源檔案的資料夾。
+    pub out_dir: Option<PathBuf>,
+    pub conflict: Conflict,
+    pub threads: usize,
+    pub format: Format,
+    /// 用於這個批次的所有檔案，結束後隨即丟棄。
+    pub password: Option<Password>,
+    /// 其他來源先前寫出的輸出。仍存在的檔案不會被這個批次覆寫，同名時改用序號。
+    pub reserved: Vec<PathBuf>,
 }
 
 /// 轉換時整個檔案與圖片都留在記憶體，達到此大小的檔案限制同時數量。
@@ -115,14 +131,16 @@ impl Queue {
 }
 
 /// 在背景執行緒開始批次轉換，可以取消。`on_event` 會從工作執行緒呼叫。
-pub fn start(
-    inputs: Vec<PathBuf>,
-    out_dir: Option<PathBuf>,
-    conflict: Conflict,
-    threads: usize,
-    format: Format,
-    on_event: impl Fn(Event) + Send + Sync + 'static,
-) -> JobHandle {
+pub fn start(request: Request, on_event: impl Fn(Event) + Send + Sync + 'static) -> JobHandle {
+    let Request {
+        inputs,
+        out_dir,
+        conflict,
+        threads,
+        format,
+        password,
+        reserved,
+    } = request;
     let cancel = Arc::new(AtomicBool::new(false));
     let handle = JobHandle {
         cancel: cancel.clone(),
@@ -130,6 +148,9 @@ pub fn start(
     std::thread::spawn(move || {
         // 同批次已分配的名稱；提交時撞名重新取序號也會登記在這裡
         let res = Reservations::default();
+        for output in reserved.iter().filter(|output| output::path_exists(output)) {
+            res.reserve(output);
+        }
         let outputs = output::plan_outputs_for(
             &inputs,
             out_dir.as_deref(),
@@ -161,7 +182,14 @@ pub fn start(
             };
             on_event(Event::Started(i));
             let progress = |f: f32| on_event(Event::Progress(i, f));
-            let status = match convert::convert_file(input, target, &res, &cancel, &progress) {
+            let status = match convert::convert_file(
+                input,
+                target,
+                password.as_ref(),
+                &res,
+                &cancel,
+                &progress,
+            ) {
                 Ok((o, Committed::Saved(output))) => Status::Done {
                     output,
                     pages: o.pages,
@@ -190,6 +218,8 @@ pub fn start(
             Ok(p) => p.install(run),
             Err(_) => run(),
         }
+        // 通知完成前先丟棄密碼
+        drop(password);
         on_event(Event::AllDone);
     });
     handle

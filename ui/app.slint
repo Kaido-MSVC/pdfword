@@ -1,6 +1,7 @@
-import { Button, ListView, TextEdit, ProgressIndicator, ComboBox, SpinBox, LineEdit, AboutSlint, Palette, ScrollView, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, ListView, TextEdit, ProgressIndicator, ComboBox, SpinBox, LineEdit, AboutSlint, CheckBox, Palette, ScrollView, HorizontalBox, VerticalBox } from "std-widgets.slint";
 
-// state：0 待轉換、1 轉換中、2 完成、3 失敗、4 略過、5 已取消；未轉換：6 需要密碼、7 不支援的加密方式、8 禁止複製內容
+// state：0 待轉換、1 轉換中、2 完成、3 失敗、4 略過、5 已取消；未轉換：6 需要密碼、7 不支援的加密方式、8 禁止複製內容、
+// 9 密碼不正確、10 密碼太長、11 密碼不正確或禁止複製
 // details：逐頁警告或完整的失敗原因
 export struct FileRow {
     name: string,
@@ -11,6 +12,8 @@ export struct FileRow {
     state: int,
     // 完成但需要核對：0 不需要、1 內容不完整、2 幾乎沒有內容、3 檔案損壞但已重建
     review: int,
+    // 輸入密碼後可以重新轉換：0 不需要、1 需要密碼才能開啟、2 禁止複製內容
+    lock: int,
 }
 
 // 毛玻璃生效時的底色與文字顏色；未生效時維持原本的不透明外觀
@@ -87,6 +90,106 @@ component FileItem inherits Rectangle {
     }
 }
 
+// 覆蓋整個視窗的密碼對話方塊。每次開啟都重新建立，不會留下先前輸入的內容
+component PasswordDialog inherits Rectangle {
+    in property <string> file-name;
+    in property <string> folder;
+    in property <int> lock;
+    // 其他需要密碼的檔案數
+    in property <int> others;
+    property <string> error: "";
+    // 回傳錯誤訊息，空字串表示已開始轉換
+    callback submit(password: string, all: bool) -> string;
+    callback cancelled();
+
+    function confirm() {
+        if (field.text != "") {
+            error = submit(field.text, apply-all.checked);
+            if (error == "") {
+                close();
+            } else {
+                field.focus();
+            }
+        }
+    }
+    function close() {
+        field.text = "";
+        cancelled();
+    }
+
+    background: #00000080;
+    // 擋住後方的操作，點視窗外面不關閉
+    TouchArea {
+        scroll-event => { accept }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: min(440px, root.width - 32px);
+            height: content.preferred-height;
+            background: Palette.background;
+            border-color: Palette.border;
+            border-width: 1px;
+            border-radius: 8px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000060;
+            accessible-role: groupbox;
+            accessible-label: "輸入密碼";
+
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "輸入密碼"; font-size: 18px; font-weight: 700; }
+                VerticalLayout {
+                    spacing: 2px;
+                    Text { text: file-name; font-weight: 600; overflow: elide; }
+                    Text { text: folder; font-size: 11px; overflow: elide; color: Palette.foreground.transparentize(0.25); }
+                }
+                Text {
+                    text: lock == 2 ? "這個檔案禁止複製內容，請輸入擁有者密碼。" : "這個檔案需要密碼才能開啟，使用者或擁有者密碼都可以。";
+                    wrap: word-wrap;
+                }
+                // 遮罩時，輔助技術也只會收到遮罩後的字元
+                field := LineEdit {
+                    accessible-label: "密碼";
+                    input-type: reveal.checked ? InputType.text : InputType.password;
+                    placeholder-text: "密碼";
+                    edited => { error = ""; }
+                    accepted => { root.confirm(); }
+                }
+                if error != "": Text {
+                    text: error;
+                    color: Look.failure;
+                    wrap: word-wrap;
+                    accessible-live-region: AccessibleLiveness.assertive;
+                }
+                reveal := CheckBox { text: "顯示密碼"; }
+                apply-all := CheckBox {
+                    text: "套用到所有需要密碼的檔案" + (others > 0 ? "（另外 " + others + " 個）" : "");
+                    enabled: others > 0;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "取消"; clicked => { root.close(); } }
+                    Button { text: "確認並轉換"; primary: true; enabled: field.text != ""; clicked => { root.confirm(); } }
+                }
+            }
+        }
+    }
+
+    init => { field.focus(); }
+}
+
 export component AppWindow inherits Window {
     title: "PDF 轉 Word";
     icon: @image-url("../assets/icon.png");
@@ -115,7 +218,13 @@ export component AppWindow inherits Window {
     in property <bool> running: false;
     // 背景掃描資料夾中
     in property <bool> scanning: false;
-    property <bool> busy: running || scanning;
+    // 密碼對話方塊開啟中，後方的控制項停用，避免以鍵盤操作
+    in-out property <bool> password-open: false;
+    in property <FileRow> password-file;
+    in property <int> password-others: 0;
+    // 清單中有輸入密碼後可以重新轉換的檔案
+    in property <bool> can-enter-password: false;
+    property <bool> busy: running || scanning || password-open;
     property <string> selected-details: selected-index >= 0 && selected-index < files.length ? files[selected-index].details : "";
     in property <float> total-progress: 0;
     in property <string> status: "將 PDF 檔案或資料夾拖放到視窗中，或按「加入檔案」。";
@@ -135,6 +244,8 @@ export component AppWindow inherits Window {
     callback cancel();
     callback cancel-scan();
     callback open-output();
+    callback enter-password();
+    callback submit-password(password: string, all: bool) -> string;
     callback open-file(int);
     callback settings-changed();
     // 實際配色改變（包括跟隨系統時）
@@ -239,6 +350,7 @@ export component AppWindow inherits Window {
                 TextEdit {
                     accessible-label: "選取檔案的詳細訊息";
                     height: 96px;
+                    enabled: !password-open;
                     read-only: true;
                     text: selected-details;
                 }
@@ -251,12 +363,13 @@ export component AppWindow inherits Window {
             Field {
                 horizontal-stretch: 1;
                 LineEdit {
+                    enabled: !password-open;
                     read-only: true;
                     text: output-dir == "" ? "與來源檔案相同的資料夾" : output-dir;
                 }
             }
-            Button { text: "選擇…"; enabled: !running; clicked => { choose-output(); } }
-            Button { text: "同來源"; enabled: !running && output-dir != ""; clicked => { reset-output(); } }
+            Button { text: "選擇…"; enabled: !running && !password-open; clicked => { choose-output(); } }
+            Button { text: "同來源"; enabled: !running && !password-open && output-dir != ""; clicked => { reset-output(); } }
         }
 
         HorizontalLayout {
@@ -266,7 +379,7 @@ export component AppWindow inherits Window {
                 ComboBox {
                     accessible-label: "輸出格式";
                     width: 120px;
-                    enabled: !running;
+                    enabled: !running && !password-open;
                     model: ["DOCX", "ODT", "Markdown"];
                     current-index <=> output-index;
                     selected => { settings-changed(); }
@@ -277,7 +390,7 @@ export component AppWindow inherits Window {
                 ComboBox {
                     accessible-label: "同名檔案";
                     width: 130px;
-                    enabled: !running;
+                    enabled: !running && !password-open;
                     model: ["自動加序號", "覆寫", "略過"];
                     current-index <=> conflict-mode;
                     selected => { settings-changed(); }
@@ -287,7 +400,7 @@ export component AppWindow inherits Window {
             Field {
                 SpinBox {
                     width: 100px;
-                    enabled: !running;
+                    enabled: !running && !password-open;
                     minimum: 1;
                     maximum: max-threads;
                     value <=> threads;
@@ -299,10 +412,10 @@ export component AppWindow inherits Window {
         }
 
         Text {
-            text: output-index == 0 ? "保留頁首頁尾與超連結，無法編輯的內容轉成圖片並列出警告。會嘗試修復損壞的 PDF。需要密碼的 PDF 無法轉換。"
-                : output-index == 2 ? "只保留文字、表格、圖片與超連結，不保留版面、頁首與頁尾。圖片存在同名的 .files 資料夾，搬移時請一起帶走。需要密碼的 PDF 無法轉換。"
+            text: output-index == 0 ? "保留頁首頁尾與超連結，無法編輯的內容轉成圖片並列出警告。會嘗試修復損壞的 PDF。"
+                : output-index == 2 ? "只保留文字、表格、圖片與超連結，不保留版面、頁首與頁尾。圖片存在同名的 .files 資料夾，搬移時請一起帶走。"
                     + (conflict-mode == 1 ? "Markdown 不覆寫既有檔案，同名時改為自動加序號。" : "")
-                : "保留頁首頁尾與超連結，無法編輯的內容轉成圖片並列出警告。字型、換行及分頁可能隨文書軟體而變動。會嘗試修復損壞的 PDF。需要密碼的 PDF 無法轉換。";
+                : "保留頁首頁尾與超連結，無法編輯的內容轉成圖片並列出警告。字型、換行及分頁可能隨文書軟體而變動。會嘗試修復損壞的 PDF。";
             wrap: word-wrap;
         }
         ProgressIndicator { height: 8px; progress: total-progress; indeterminate: scanning; }
@@ -325,15 +438,20 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
                 wrap: word-wrap;
             }
+            if can-enter-password: Button {
+                text: "輸入密碼…";
+                enabled: !busy;
+                clicked => { enter-password(); }
+            }
             Button {
                 text: "開啟輸出資料夾";
-                enabled: can-open-output && !running;
+                enabled: can-open-output && !running && !password-open;
                 clicked => { open-output(); }
             }
-            if !busy: Button {
+            if !running && !scanning: Button {
                 text: "開始轉換";
                 primary: true;
-                enabled: files.length > 0;
+                enabled: files.length > 0 && !password-open;
                 clicked => { start(); }
             }
             if scanning: Button {
@@ -345,6 +463,17 @@ export component AppWindow inherits Window {
                 clicked => { cancel(); }
             }
         }
+    }
+
+    if password-open: PasswordDialog {
+        width: 100%;
+        height: 100%;
+        file-name: password-file.name;
+        folder: password-file.folder;
+        lock: password-file.lock;
+        others: password-others;
+        submit(password, all) => { root.submit-password(password, all) }
+        cancelled => { password-open = false; }
     }
 
     about := PopupWindow {

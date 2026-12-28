@@ -7,7 +7,7 @@ use crate::output::{self, Committed, Format, Reservations, Target, TempFile};
 use stardust_sea_pdf::convert::{Options, Prepared, WarningCause, prepare};
 use stardust_sea_pdf::engine::{InstalledFonts, content};
 use stardust_sea_pdf::model::{Block, Figure, PageLayout, Run, RunKind};
-use stardust_sea_pdf::{Error, output as engine_output};
+use stardust_sea_pdf::{Error, Password, output as engine_output};
 use std::any::Any;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -30,6 +30,7 @@ pub(crate) fn convert(
     source: &[u8],
     format: Format,
     target: &Target,
+    password: Option<&Password>,
     res: &Reservations,
     cancel: &AtomicBool,
     progress: &(dyn Fn(f32) + Sync),
@@ -37,12 +38,13 @@ pub(crate) fn convert(
     catch_panic(|| {
         let options = Options {
             installed_fonts: Some(installed_fonts()),
+            password: password.cloned(),
             ..Options::default()
         };
         let document = prepare(source, &options, cancel, |done| {
             progress(PREPARE_SHARE * done.fraction());
         })
-        .map_err(|error| convert_error(&error))?;
+        .map_err(|error| convert_error(&error, password))?;
         let package = |write: &dyn Fn(&mut BufWriter<File>) -> io::Result<()>| {
             let temp = write_temp(&target.path, format, cancel, write)?;
             if cancel.load(Ordering::Relaxed) {
@@ -104,11 +106,16 @@ fn panic_text(payload: &(dyn Any + Send)) -> &str {
         .unwrap_or("原因不明")
 }
 
-fn convert_error(error: &Error) -> ExtractError {
+fn convert_error(error: &Error, password: Option<&Password>) -> ExtractError {
     match error {
         Error::Cancelled => ExtractError::Cancelled,
         Error::PasswordRequired => ExtractError::Protected(Protection::PasswordRequired),
+        Error::IncorrectPassword => ExtractError::Protected(Protection::IncorrectPassword),
         Error::UnsupportedEncryption => ExtractError::Protected(Protection::UnsupportedEncryption),
+        // 不需密碼就能開啟的檔案，輸入錯誤的密碼時引擎仍回報禁止複製
+        Error::CopyingProhibited if password.is_some() => {
+            ExtractError::Protected(Protection::PasswordRejected)
+        }
         Error::CopyingProhibited => ExtractError::Protected(Protection::CopyingProhibited),
         other => {
             let message = other.to_string();
@@ -187,6 +194,7 @@ fn is_incomplete(cause: &WarningCause) -> bool {
                 | Flaw::PermissionsMismatch
                 | Flaw::ReducedDpi { .. }
                 | Flaw::StaleAppearance
+                | Flaw::UsageRestricted
         ),
         // 修復另有提示。看不見的文字在原稿上也看不見
         WarningCause::Rebuilt(_)

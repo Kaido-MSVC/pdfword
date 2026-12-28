@@ -3033,8 +3033,8 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------
 適用於：
-  stardust-sea-pdf 0.10.0（MIT）
-  stardust-sea-pdf-engine 0.10.0（MIT）
+  stardust-sea-pdf 0.12.0（MIT）
+  stardust-sea-pdf-engine 0.12.0（MIT）
 
 MIT License
 

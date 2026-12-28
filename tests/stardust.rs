@@ -2,7 +2,7 @@
 
 use pdfword::convert::{Review, convert_file};
 use pdfword::extract::{ExtractError, Protection};
-use pdfword::job::{self, Conflict, Event, Status};
+use pdfword::job::{self, Conflict, Event, Request, Status};
 use pdfword::output::{Format, Reservations, Target};
 use std::fmt::Write as _;
 use std::fs;
@@ -86,11 +86,15 @@ fn run(format: Format, inputs: Vec<PathBuf>, out: &Path, conflict: Conflict) -> 
     let count = inputs.len();
     let (tx, rx) = mpsc::channel();
     let _job = job::start(
-        inputs,
-        Some(out.to_path_buf()),
-        conflict,
-        4,
-        format,
+        Request {
+            inputs,
+            out_dir: Some(out.to_path_buf()),
+            conflict,
+            threads: 4,
+            format,
+            password: None,
+            reserved: Vec::new(),
+        },
         move |event| {
             let _ = tx.send(event);
         },
@@ -310,7 +314,7 @@ fn protected_files_report_separate_reasons(format: Format) {
     }
     let prohibited = Protection::CopyingProhibited.message(format);
     assert!(
-        prohibited.ends_with(&format!("不允許轉成 {format}")),
+        prohibited.contains(&format!("不允許轉成 {format}")),
         "{prohibited}"
     );
     let converted = [
@@ -563,11 +567,15 @@ fn cancelled_batch_reports_every_file_and_leaves_nothing(format: Format) {
     let count = inputs.len();
     let (tx, rx) = mpsc::channel();
     let handle = job::start(
-        inputs,
-        Some(out.clone()),
-        Conflict::Rename,
-        2,
-        format,
+        Request {
+            inputs,
+            out_dir: Some(out.clone()),
+            conflict: Conflict::Rename,
+            threads: 2,
+            format,
+            password: None,
+            reserved: Vec::new(),
+        },
         move |event| {
             let _ = tx.send(event);
         },
@@ -591,7 +599,7 @@ fn cancelling_midway_allows_the_next_conversion(format: Format) {
     let target = Target::exact(&path, Conflict::Skip);
     let reservations = Reservations::default();
     let cancel = AtomicBool::new(false);
-    let result = convert_file(&input, &target, &reservations, &cancel, &|done| {
+    let result = convert_file(&input, &target, None, &reservations, &cancel, &|done| {
         assert!(done > 0.);
         cancel.store(true, Ordering::Relaxed);
     });
@@ -600,7 +608,8 @@ fn cancelling_midway_allows_the_next_conversion(format: Format) {
     assert!(names(&out).is_empty(), "不應留下輸出或暫存檔");
 
     cancel.store(false, Ordering::Relaxed);
-    let (outcome, _) = convert_file(&input, &target, &reservations, &cancel, &|_| {}).unwrap();
+    let (outcome, _) =
+        convert_file(&input, &target, None, &reservations, &cancel, &|_| {}).unwrap();
     assert_eq!(outcome.pages, 1);
     assert_eq!(names(&out), with_extension(["text"], format));
     fs::remove_dir_all(out).unwrap();
@@ -615,6 +624,7 @@ fn source_pdf_is_never_replaced(format: Format) {
     let result = convert_file(
         &path,
         &Target::exact(&path, Conflict::Overwrite),
+        None,
         &Reservations::default(),
         &AtomicBool::new(false),
         &|_| {},
