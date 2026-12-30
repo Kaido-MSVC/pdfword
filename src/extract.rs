@@ -11,8 +11,37 @@ const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 pub enum ExtractError {
     /// 因檔案的保護設定而沒有轉換。
     Protected(Protection),
+    /// 輸出 TXT 時沒有任何文字，因此沒有產生檔案。
+    NoText {
+        reason: NoText,
+        /// 讀取時略過的內容。
+        warnings: Vec<String>,
+    },
     Cancelled,
     Other(String),
+}
+
+/// 沒有文字可以輸出的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoText {
+    /// 頁面上沒有文字，或只有空白，例如沒有辨識文字的掃描檔。
+    Blank,
+    /// 頁面上有這個數量的字元，但字型全部沒有對應的 Unicode。
+    Unmapped(usize),
+}
+
+impl std::fmt::Display for NoText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Blank => f.write_str(
+                "沒有可以輸出的文字，因此沒有產生 TXT。這可能是只有圖片的掃描檔，本程式不做文字辨識（OCR）",
+            ),
+            Self::Unmapped(count) => write!(
+                f,
+                "頁面上有 {count} 個字元，但字型缺少文字對照，無法取出文字，因此沒有產生 TXT"
+            ),
+        }
+    }
 }
 
 /// 沒有轉換受保護檔案的原因。
@@ -62,6 +91,7 @@ impl std::fmt::Display for ExtractError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Protected(protection) => protection.fmt(f),
+            Self::NoText { reason, .. } => reason.fmt(f),
             Self::Cancelled => write!(f, "已取消"),
             Self::Other(message) => f.write_str(message),
         }

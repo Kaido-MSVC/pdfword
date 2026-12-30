@@ -23,6 +23,9 @@ pub enum Conflict {
     Skip,
 }
 
+/// 輸出 TXT 但文字很少時的提示。
+pub const SPARSE_TXT: &str = "文字很少，可能有部分頁面是掃描圖片，請核對";
+
 /// 輸出格式。轉換時依實際副檔名選擇。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -30,6 +33,7 @@ pub enum Format {
     Docx,
     Odt,
     Markdown,
+    Txt,
 }
 
 impl std::fmt::Display for Format {
@@ -38,6 +42,7 @@ impl std::fmt::Display for Format {
             Self::Docx => "DOCX",
             Self::Odt => "ODT",
             Self::Markdown => "Markdown",
+            Self::Txt => "TXT",
         })
     }
 }
@@ -52,6 +57,8 @@ impl Format {
             Some(Self::Odt)
         } else if extension.eq_ignore_ascii_case("md") {
             Some(Self::Markdown)
+        } else if extension.eq_ignore_ascii_case("txt") {
+            Some(Self::Txt)
         } else {
             None
         }
@@ -63,6 +70,7 @@ impl Format {
             Self::Docx => "docx",
             Self::Odt => "odt",
             Self::Markdown => "md",
+            Self::Txt => "txt",
         }
     }
 
@@ -354,7 +362,7 @@ pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 提交 DOCX 或 ODT 的暫存檔到目標。`exists` 用來挑選重試用的序號名稱。
+/// 提交 DOCX、ODT 或 TXT 的暫存檔到目標。`exists` 用來挑選重試用的序號名稱。
 pub fn commit(
     tmp: TempFile,
     target: &Target,

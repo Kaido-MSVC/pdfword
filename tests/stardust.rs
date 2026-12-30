@@ -643,7 +643,7 @@ fn body(output: &Path, format: Format) -> String {
     let part = match format {
         Format::Docx => "word/document.xml",
         Format::Odt => "content.xml",
-        Format::Markdown => unreachable!("不是壓縮封裝"),
+        Format::Markdown | Format::Txt => unreachable!("不是壓縮封裝"),
     };
     let mut xml = String::new();
     zip::ZipArchive::new(fs::File::open(output).unwrap())
@@ -699,7 +699,7 @@ fn official_form_keeps_text_table_and_pages(format: Format) {
     let (table, cell) = match format {
         Format::Docx => ("<w:tbl>", "<w:tc>"),
         Format::Odt => ("<table:table ", "<table:table-cell"),
-        Format::Markdown => unreachable!("不檢查 XML"),
+        Format::Markdown | Format::Txt => unreachable!("不檢查 XML"),
     };
     assert_eq!(xml.matches(table).count(), 1, "應有一個原生表格");
     let cells: Vec<_> = xml
@@ -731,7 +731,7 @@ fn official_form_keeps_text_table_and_pages(format: Format) {
     let underlined = match format {
         Format::Docx => xml.contains("<w:u "),
         Format::Odt => xml.contains("text-underline-style=\"solid\""),
-        Format::Markdown => unreachable!("不檢查 XML"),
+        Format::Markdown | Format::Txt => unreachable!("不檢查 XML"),
     };
     assert!(underlined, "填空處應保留底線");
     fs::remove_dir_all(out).unwrap();
@@ -794,7 +794,7 @@ fn rotated_mirrored_and_masked_images_are_kept(format: Format) {
     let sizes =
         [(40, 20), (20, 40), (40, 20), (40, 20), (2, 1)].map(|(width, height)| match format {
             Format::Docx => format!("cx=\"{}\" cy=\"{}\"", width * 12_700, height * 12_700),
-            Format::Markdown => unreachable!("不記錄尺寸"),
+            Format::Markdown | Format::Txt => unreachable!("不記錄尺寸"),
             Format::Odt => format!("svg:width=\"{width}.00pt\" svg:height=\"{height}.00pt\""),
         });
     let mut rest = xml.as_str();
@@ -885,7 +885,7 @@ fn output_is_a_valid_package_with_the_source_text(format: Format) {
     let part = match format {
         Format::Docx => "word/document.xml",
         Format::Odt => "content.xml",
-        Format::Markdown => unreachable!("不是壓縮封裝"),
+        Format::Markdown | Format::Txt => unreachable!("不是壓縮封裝"),
     };
     let mut xml = String::new();
     package

@@ -1,7 +1,7 @@
 import { Button, ListView, TextEdit, ProgressIndicator, ComboBox, SpinBox, LineEdit, AboutSlint, CheckBox, Palette, ScrollView, HorizontalBox, VerticalBox } from "std-widgets.slint";
 
 // state：0 待轉換、1 轉換中、2 完成、3 失敗、4 略過、5 已取消；未轉換：6 需要密碼、7 不支援的加密方式、8 禁止複製內容、
-// 9 密碼不正確、10 密碼太長、11 密碼不正確或禁止複製
+// 9 密碼不正確、10 密碼太長、11 密碼不正確或禁止複製、12 沒有文字、13 字型缺少文字對照
 // details：逐頁警告或完整的失敗原因
 export struct FileRow {
     name: string,
@@ -329,7 +329,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Text { text: "將 PDF 檔案或資料夾拖放到這裡"; font-size: 16px; horizontal-alignment: center; color: Look.glass ? Palette.foreground : Palette.foreground.transparentize(0.3); }
-                Text { text: "支援批次轉換，輸出可編輯的 DOCX、ODT 或 Markdown"; horizontal-alignment: center; color: Look.glass ? Look.secondary : Palette.foreground.transparentize(0.5); }
+                Text { text: "支援批次轉換，輸出可編輯的 DOCX、ODT、Markdown 或純文字 TXT"; horizontal-alignment: center; color: Look.glass ? Look.secondary : Palette.foreground.transparentize(0.5); }
             }
 
             ListView {
@@ -380,7 +380,7 @@ export component AppWindow inherits Window {
                     accessible-label: "輸出格式";
                     width: 120px;
                     enabled: !running && !password-open;
-                    model: ["DOCX", "ODT", "Markdown"];
+                    model: ["DOCX", "ODT", "Markdown", "TXT"];
                     current-index <=> output-index;
                     selected => { settings-changed(); }
                 }
@@ -415,6 +415,7 @@ export component AppWindow inherits Window {
             text: output-index == 0 ? "保留頁首頁尾與超連結，無法編輯的內容轉成圖片並列出警告。會嘗試修復損壞的 PDF。"
                 : output-index == 2 ? "只保留文字、表格、圖片與超連結，不保留版面、頁首與頁尾。圖片存在同名的 .files 資料夾，搬移時請一起帶走。"
                     + (conflict-mode == 1 ? "Markdown 不覆寫既有檔案，同名時改為自動加序號。" : "")
+                : output-index == 3 ? "只輸出文字，可用記事本開啟，不含圖片、表格框線與版面。掃描檔已有的辨識文字也會輸出，完全沒有文字時不產生檔案。"
                 : "保留頁首頁尾與超連結，無法編輯的內容轉成圖片並列出警告。字型、換行及分頁可能隨文書軟體而變動。會嘗試修復損壞的 PDF。";
             wrap: word-wrap;
         }
@@ -493,13 +494,17 @@ export component AppWindow inherits Window {
 
             VerticalBox {
                 Text { text: "PDF 轉 Word"; font-size: 20px; font-weight: 700; }
-                Text { text: "版本 " + version + "　·　PDF 批次轉換為可編輯的 DOCX、ODT 或 Markdown"; color: Palette.foreground.transparentize(0.3); }
+                Text { text: "版本 " + version + "　·　PDF 批次轉換為 DOCX、ODT、Markdown 或 TXT"; color: Palette.foreground.transparentize(0.3); }
                 AboutSlint { height: 130px; }
                 Text { text: "第三方元件與授權："; font-weight: 600; }
                 ScrollView {
                     vertical-stretch: 1;
-                    Text {
+                    content-width: self.visible-width;
+                    content-height: notices.height;
+                    // 沒有指定 y 時會垂直置中，內容較長就看不到開頭
+                    notices := Text {
                         x: 4px;
+                        y: 0;
                         width: parent.visible-width - 12px;
                         height: self.preferred-height;
                         vertical-alignment: top;

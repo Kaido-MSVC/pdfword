@@ -34,7 +34,7 @@ impl Drop for TempDir {
     }
 }
 
-const FORMATS: [Format; 3] = [Format::Docx, Format::Odt, Format::Markdown];
+const FORMATS: [Format; 4] = [Format::Docx, Format::Odt, Format::Markdown, Format::Txt];
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/password/{name}.pdf"))

@@ -1,9 +1,9 @@
 #![windows_subsystem = "windows"]
 
 use pdfword::convert::Review;
-use pdfword::extract::Protection;
+use pdfword::extract::{NoText, Protection};
 use pdfword::job::{self, Conflict, Event, JobHandle, Request, Status};
-use pdfword::output::Format;
+use pdfword::output::{Format, SPARSE_TXT};
 use pdfword::scan;
 use pdfword::settings::{DEFAULT_OUTPUT_MODE, Settings};
 use slint::language::ColorScheme;
@@ -37,16 +37,24 @@ mod generated_ui {
 mod glass;
 use generated_ui::{AppWindow, FileRow};
 
-const LICENSES: &str = "\
+const LICENSES: &str = concat!(
+    "\
 Slint 1.19.1 — Slint Royalty-free License 2.0
-stardust-sea-pdf 0.12.0（PDF 解析與 DOCX、ODT、Markdown 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
-jpeg-encoder 0.6.1（MIT / Apache-2.0 及 IJG）
+stardust-sea-pdf 0.14.0（PDF 解析與 DOCX、ODT、Markdown、TXT 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
+jpeg-encoder 0.6.1（MIT / Apache-2.0 及 IJG）、Adobe 字型度量與文字對照資料（聲明見下方）
 This software is based in part on the work of the Independent JPEG Group.
 rayon 1.12.0 — MIT / Apache-2.0
 rfd 0.18.0 — MIT
 serde、serde_json — MIT / Apache-2.0
 
-完整授權條文請見程式目錄下的 licenses 資料夾。";
+完整授權條文請見程式目錄下的 licenses 資料夾。
+
+────────────
+stardust-sea-pdf 內含的 Adobe 資料
+
+",
+    include_str!("../licenses/ADOBE-NOTICES.txt")
+);
 
 /// 選單列提示顯示的時間。
 const MENU_HINT_DURATION: Duration = Duration::from_secs(10);
@@ -489,16 +497,18 @@ impl App {
                 if count(5) > 0 {
                     msg += &format!("，取消 {} 個", count(5));
                 }
-                let protected = joined(&[
+                let unconverted = joined(&[
                     (count(6), "需要密碼"),
                     (count(7), "加密方式不支援"),
                     (count(8), "禁止複製"),
                     (count(9), "密碼不正確"),
                     (count(11), "密碼不正確或禁止複製"),
+                    (count(12), "沒有文字"),
+                    (count(13), "字型缺少文字對照"),
                 ]);
-                if !protected.is_empty() {
+                if !unconverted.is_empty() {
                     msg.push_str("，未轉換：");
-                    msg.push_str(&protected);
+                    msg.push_str(&unconverted);
                 }
                 if rows.iter().any(|r| !r.details.is_empty()) {
                     msg += "。選取檔案可查看警告或原因";
@@ -580,9 +590,10 @@ fn password_targets(locks: &[i32], row: usize, scope: Scope) -> Vec<usize> {
 /// 轉換後的 `lock`，`None` 表示不變：取消、略過或寫入失敗後仍可再輸入密碼。
 fn lock_after(status: &Status) -> Option<i32> {
     match status {
-        Status::Done { .. } | Status::Protected(Protection::UnsupportedEncryption, _) => {
-            Some(UNLOCKED)
-        }
+        // 沒有文字時檔案已順利開啟，不需要再輸入密碼
+        Status::Done { .. }
+        | Status::NoText { .. }
+        | Status::Protected(Protection::UnsupportedEncryption, _) => Some(UNLOCKED),
         Status::Protected(Protection::PasswordRequired | Protection::IncorrectPassword, _) => {
             Some(NEEDS_PASSWORD)
         }
@@ -637,8 +648,17 @@ fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
             if review.nearly_empty && review.incomplete {
                 notes.insert(0, "幾乎沒有內容".to_owned());
             }
+            let sparse_txt = no_text
+                && output
+                    .extension()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case(Format::Txt.extension()));
             let text = if no_text && !review.nearly_empty {
-                notes.insert(0, "無文字層，未做 OCR".to_owned());
+                let note = if sparse_txt {
+                    "文字很少，請核對"
+                } else {
+                    "無文字層，未做 OCR"
+                };
+                notes.insert(0, note.to_owned());
                 format!("完成（{}）→ {name}", notes.join("、"))
             } else if !notes.is_empty() {
                 format!("完成 {pages} 頁（{}）→ {name}", notes.join("、"))
@@ -655,6 +675,10 @@ fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
             };
             if review.nearly_empty {
                 warnings.insert(0, "整份文件：幾乎沒有文字與圖片，請與原稿核對".to_owned());
+            }
+            // 清單列放不下完整說明，寫在詳細訊息
+            if sparse_txt {
+                warnings.insert(0, SPARSE_TXT.to_owned());
             }
             (2, text, warnings.join("\n"), Some(output))
         }
@@ -678,13 +702,22 @@ fn describe(status: Status) -> (i32, String, String, Option<PathBuf>) {
             };
             (state, text.to_owned(), protection.message(format), None)
         }
+        Status::NoText { reason, warnings } => {
+            let (state, text) = match reason {
+                NoText::Blank => (12, "未轉換：沒有文字，可能是掃描檔"),
+                NoText::Unmapped(_) => (13, "未轉換：字型缺少文字對照"),
+            };
+            let mut details = vec![reason.to_string()];
+            details.extend(warnings);
+            (state, text.to_owned(), details.join("\n"), None)
+        }
         Status::Failed(msg) => (3, format!("失敗：{msg}"), msg, None),
         Status::Cancelled => (5, "已取消".to_string(), String::new(), None),
     }
 }
 
 /// 「輸出格式」各項由上而下對應的 `output_mode`，順序須與 `app.slint` 的清單相同。
-const OUTPUT_ORDER: [i32; 3] = [3, 4, 5];
+const OUTPUT_ORDER: [i32; 4] = [3, 4, 5, 6];
 
 /// 介面選取項目對應的設定值。
 fn output_mode(index: i32) -> i32 {
@@ -706,6 +739,7 @@ fn output_format(mode: i32) -> Format {
     match mode {
         4 => Format::Odt,
         5 => Format::Markdown,
+        6 => Format::Txt,
         _ => Format::Docx,
     }
 }
@@ -1040,19 +1074,23 @@ mod tests {
             .split(", ")
             .map(|name| name.trim_matches('"'))
             .collect();
-        assert_eq!(names, ["DOCX", "ODT", "Markdown"]);
+        assert_eq!(names, ["DOCX", "ODT", "Markdown", "TXT"]);
 
-        for (index, (mode, format)) in
-            (0..).zip([(3, Format::Docx), (4, Format::Odt), (5, Format::Markdown)])
-        {
+        for (index, (mode, format)) in (0..).zip([
+            (3, Format::Docx),
+            (4, Format::Odt),
+            (5, Format::Markdown),
+            (6, Format::Txt),
+        ]) {
             assert_eq!(output_mode(index), mode);
             assert_eq!(output_index(mode), index);
             assert_eq!(output_format(mode), format);
         }
-        for invalid in [-1, 0, 1, 2, 6] {
+        for invalid in [-1, 0, 1, 2, 7, i32::MAX] {
             assert_eq!(output_index(invalid), 0);
+            assert_eq!(output_format(invalid), Format::Docx);
         }
-        for invalid in [-1, 3] {
+        for invalid in [-1, 4] {
             assert_eq!(output_mode(invalid), DEFAULT_OUTPUT_MODE);
         }
     }
@@ -1095,6 +1133,44 @@ mod tests {
     }
 
     #[test]
+    fn files_without_text_explain_the_reason() {
+        for (reason, state, expected) in [
+            (NoText::Blank, 12, "掃描檔"),
+            (NoText::Unmapped(9), 13, "缺少文字對照"),
+        ] {
+            let status = Status::NoText {
+                reason,
+                warnings: vec!["第 2 頁：警告".to_owned()],
+            };
+            assert_eq!(lock_after(&status), Some(UNLOCKED));
+            let (code, text, details, output) = describe(status);
+            assert_eq!((code, output), (state, None));
+            for message in [&text, &details] {
+                assert!(message.contains(expected), "{message}");
+                assert_eq!(
+                    message.contains("掃描"),
+                    reason == NoText::Blank,
+                    "{message}"
+                );
+            }
+            assert!(details.ends_with("第 2 頁：警告"), "{details}");
+        }
+    }
+
+    #[test]
+    fn about_page_shows_every_adobe_notice() {
+        for notice in [
+            "Adobe Core 14 font metrics",
+            "Adobe Glyph List",
+            "Copyright 1990-2023 Adobe. All rights reserved.",
+            "Copyright 1990-2019 Adobe. All rights reserved.",
+        ] {
+            assert!(LICENSES.contains(notice), "{notice}");
+        }
+        assert_eq!(LICENSES.matches("EVEN IF ADVISED OF THE").count(), 2);
+    }
+
+    #[test]
     fn only_outputs_of_other_sources_are_reserved() {
         let written = [("C:/a/x.pdf", "D:/x.docx"), ("C:/b/x.pdf", "D:/x (1).docx")]
             .map(|(source, output)| (PathBuf::from(source), PathBuf::from(output)));
@@ -1132,6 +1208,36 @@ mod tests {
             let arrow = if text.contains('）') { "→" } else { " →" };
             assert_eq!(text, format!("{expected}{arrow} 輸出.docx"));
             assert_eq!(details.lines().count(), count, "詳細訊息應列出全部警告");
+        }
+    }
+
+    #[test]
+    fn sparse_txt_has_its_own_hint() {
+        let done = |name: &str, no_text| {
+            describe(Status::Done {
+                output: PathBuf::from(name),
+                pages: 2,
+                no_text,
+                picture_pages: 0,
+                review: Review::default(),
+                warnings: vec!["第 1 頁：警告".to_owned()],
+            })
+        };
+        let (_, text, details, _) = done("a.txt", true);
+        assert_eq!(text, "完成（文字很少，請核對、警告 1 則）→ a.txt");
+        assert_eq!(details, format!("{SPARSE_TXT}\n第 1 頁：警告"));
+
+        let (_, text, details, _) = done("a.txt", false);
+        assert_eq!(text, "完成 2 頁（警告 1 則）→ a.txt");
+        assert_eq!(details, "第 1 頁：警告");
+
+        for name in ["a.docx", "a.odt", "a.md"] {
+            let (_, text, details, _) = done(name, true);
+            assert_eq!(
+                text,
+                format!("完成（無文字層，未做 OCR、警告 1 則）→ {name}")
+            );
+            assert_eq!(details, "第 1 頁：警告");
         }
     }
 

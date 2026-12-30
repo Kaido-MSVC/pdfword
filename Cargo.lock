@@ -2361,7 +2361,7 @@ dependencies = [
 [[package]]
 name = "jpeg-decoder"
 version = "0.3.2"
-source = "git+https://github.com/Kaido-MSVC/stardust-sea-pdf?tag=v0.12.0#ed0833bff989fb4f37e4f1e8ee9dfb8d9636714a"
+source = "git+https://github.com/Kaido-MSVC/stardust-sea-pdf?tag=v0.14.0#e2425b8b28f504bb3cfe8c11cf5fcc19f08b99cc"
 
 [[package]]
 name = "jpeg-encoder"
@@ -3275,7 +3275,7 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pdfword"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "rayon",
  "rfd",
@@ -4256,8 +4256,8 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stardust-sea-pdf"
-version = "0.12.0"
-source = "git+https://github.com/Kaido-MSVC/stardust-sea-pdf?tag=v0.12.0#ed0833bff989fb4f37e4f1e8ee9dfb8d9636714a"
+version = "0.14.0"
+source = "git+https://github.com/Kaido-MSVC/stardust-sea-pdf?tag=v0.14.0#e2425b8b28f504bb3cfe8c11cf5fcc19f08b99cc"
 dependencies = [
  "flate2",
  "jpeg-encoder",
@@ -4267,8 +4267,8 @@ dependencies = [
 
 [[package]]
 name = "stardust-sea-pdf-engine"
-version = "0.12.0"
-source = "git+https://github.com/Kaido-MSVC/stardust-sea-pdf?tag=v0.12.0#ed0833bff989fb4f37e4f1e8ee9dfb8d9636714a"
+version = "0.14.0"
+source = "git+https://github.com/Kaido-MSVC/stardust-sea-pdf?tag=v0.14.0#e2425b8b28f504bb3cfe8c11cf5fcc19f08b99cc"
 dependencies = [
  "flate2",
  "jpeg-decoder",

@@ -1,4 +1,4 @@
-//! 量測批次轉換：`batch <docx|odt|md> <同時數量> <取消毫秒|-> <輸出資料夾> <PDF…>`。
+//! 量測批次轉換：`batch <docx|odt|md|txt> <同時數量> <取消毫秒|-> <輸出資料夾> <PDF…>`。
 //!
 //! 只印出結果種類與時間，不印檔名與內文。
 
@@ -15,7 +15,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("docx") => Format::Docx,
         Some("odt") => Format::Odt,
         Some("md") => Format::Markdown,
-        _ => return Err("格式須為 docx、odt 或 md".into()),
+        Some("txt") => Format::Txt,
+        _ => return Err("格式須為 docx、odt、md 或 txt".into()),
     };
     let threads: usize = next()?.to_str().ok_or("同時數量無效")?.parse()?;
     let cancel = next()?;

@@ -26,7 +26,7 @@ pub struct Settings {
     /// 0 自動加序號、1 覆寫、2 略過
     pub conflict: i32,
     pub threads: i32,
-    /// 3 DOCX、4 ODT、5 Markdown。0 至 2 屬於已移除的舊引擎，載入時轉換。
+    /// 3 DOCX、4 ODT、5 Markdown、6 TXT。0 至 2 屬於已移除的舊引擎，載入時轉換。
     ///
     /// 介面的順序不同，數值的意義不隨介面改變。
     pub output_mode: i32,
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), current);
 
         // 轉換後改選任何一項，重新載入都不再變更
-        for chosen in [3, 4, 5] {
+        for chosen in [3, 4, 5, 6] {
             fs::write(&path, r#"{"output_mode":0}"#).unwrap();
             let mut settings = Settings::load_from(&path);
             settings.output_mode = chosen;

@@ -1,4 +1,4 @@
-//! pdfword：PDF 轉 DOCX、ODT 與 Markdown 核心程式庫
+//! pdfword：PDF 轉 DOCX、ODT、Markdown 與 TXT 核心程式庫
 
 pub mod cli;
 pub mod convert;
@@ -9,3 +9,4 @@ pub mod output;
 pub mod scan;
 pub mod settings;
 pub mod stardust;
+mod text;

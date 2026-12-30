@@ -1,14 +1,16 @@
-//! 以 stardust-sea-pdf 將 PDF 轉成 DOCX、ODT 或 Markdown，沿用本程式的暫存檔與提交流程。
+//! 以 stardust-sea-pdf 將 PDF 轉成 DOCX、ODT、Markdown 或 TXT，沿用本程式的暫存檔與提交流程。
 
 use crate::convert::{Outcome, Review};
 use crate::extract::{ExtractError, Protection};
 use crate::markdown;
 use crate::output::{self, Committed, Format, Reservations, Target, TempFile};
+use crate::text;
 use stardust_sea_pdf::convert::{Options, Prepared, WarningCause, prepare};
 use stardust_sea_pdf::engine::{InstalledFonts, content};
 use stardust_sea_pdf::model::{Block, Figure, PageLayout, Run, RunKind};
 use stardust_sea_pdf::{Error, Password, output as engine_output};
 use std::any::Any;
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::panic::{self, AssertUnwindSafe};
@@ -36,6 +38,12 @@ pub(crate) fn convert(
     progress: &(dyn Fn(f32) + Sync),
 ) -> Result<(Outcome, Committed), ExtractError> {
     catch_panic(|| {
+        if format == Format::Txt {
+            // 只取文字，不需要分析版面與已安裝的字型
+            let saved = text::save(source, target, password, res, cancel, progress)?;
+            progress(1.);
+            return Ok(saved);
+        }
         let options = Options {
             installed_fonts: Some(installed_fonts()),
             password: password.cloned(),
@@ -61,6 +69,7 @@ pub(crate) fn convert(
                 package(&|out| engine_output::write_odt(&document, out, cancel).map(drop))
             }
             Format::Markdown => markdown::save(&document, target, res, cancel),
+            Format::Txt => unreachable!("TXT 已在前面輸出"),
         }?;
         progress(1.);
         Ok((outcome(&document), committed))
@@ -74,18 +83,31 @@ pub(crate) fn write_temp(
     cancel: &AtomicBool,
     write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> Result<TempFile, ExtractError> {
+    let write =
+        |out: &mut BufWriter<File>| write(out).map_err(|error| write_error(&error, format, cancel));
+    write_temp_with(target, format, cancel, write).map(|(temp, ())| temp)
+}
+
+/// 同 [`write_temp`]，並保留 `write` 自己的錯誤與結果。
+pub(crate) fn write_temp_with<T>(
+    target: &Path,
+    format: Format,
+    cancel: &AtomicBool,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<T, ExtractError>,
+) -> Result<(TempFile, T), ExtractError> {
     let suffix = match format {
         Format::Docx => "tmp.docx",
         Format::Odt => "tmp.odt",
         Format::Markdown => "tmp.md",
+        Format::Txt => "tmp.txt",
     };
     let (temp, file) = TempFile::create_with_suffix(target, suffix)
         .map_err(|error| ExtractError::Other(format!("無法建立輸出檔：{error}")))?;
     let mut out = BufWriter::new(file);
-    write(&mut out)
-        .and_then(|()| out.flush())
+    let result = write(&mut out)?;
+    out.flush()
         .map_err(|error| write_error(&error, format, cancel))?;
-    Ok(temp)
+    Ok((temp, result))
 }
 
 /// 攔截引擎的 panic，讓批次能繼續並回報原因。需要 `panic = "unwind"`。
@@ -106,7 +128,7 @@ fn panic_text(payload: &(dyn Any + Send)) -> &str {
         .unwrap_or("原因不明")
 }
 
-fn convert_error(error: &Error, password: Option<&Password>) -> ExtractError {
+pub(crate) fn convert_error(error: &Error, password: Option<&Password>) -> ExtractError {
     match error {
         Error::Cancelled => ExtractError::Cancelled,
         Error::PasswordRequired => ExtractError::Protected(Protection::PasswordRequired),
@@ -145,7 +167,7 @@ pub(crate) fn commit_error(error: &io::Error, format: Format) -> ExtractError {
         io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => {
             let programs = match format {
                 Format::Docx | Format::Odt => " Word 或 LibreOffice 等",
-                Format::Markdown => "其他",
+                Format::Markdown | Format::Txt => "其他",
             };
             format!(
                 "無法寫入輸出檔，可能正由{programs}程式開啟，或沒有寫入權限。既有檔案沒有變更（{error}）"
@@ -168,22 +190,26 @@ fn outcome(document: &Prepared) -> Outcome {
     outcome.diagnostics = document
         .warnings
         .iter()
-        .map(|warning| match warning.page {
-            // 頁碼由 1 起算，0 代表整份文件
-            0 => format!("整份文件：{warning}"),
-            page => format!("第 {page} 頁：{warning}"),
-        })
+        .map(|warning| diagnostic(warning.page, warning))
         .collect();
     outcome
 }
 
+/// 給使用者看的警告。頁碼由 1 起算，0 代表整份文件。
+pub(crate) fn diagnostic(page: usize, warning: &impl Display) -> String {
+    match page {
+        0 => format!("整份文件：{warning}"),
+        page => format!("第 {page} 頁：{warning}"),
+    }
+}
+
 /// 檔案的索引損壞並已修復。引擎將權限不一致等整份文件的警告也放在同一類，需另外排除。
-fn is_rebuilt(cause: &WarningCause) -> bool {
+pub(crate) fn is_rebuilt(cause: &WarningCause) -> bool {
     matches!(cause, WarningCause::Rebuilt(warning) if warning.cause == content::WarningCause::Rebuilt)
 }
 
 /// 原稿看得見的內容沒有出現在輸出中。改以圖片或近似方式表示的不算，權限設定的問題也不算。
-fn is_incomplete(cause: &WarningCause) -> bool {
+pub(crate) fn is_incomplete(cause: &WarningCause) -> bool {
     use content::WarningCause as Flaw;
     match cause {
         WarningCause::Content(warning) | WarningCause::Appearance(warning) => !matches!(
@@ -203,7 +229,7 @@ fn is_incomplete(cause: &WarningCause) -> bool {
         | WarningCause::ShapesAsPicture { .. }
         | WarningCause::PageAsPicture
         | WarningCause::HiddenText { .. } => false,
-        // 圖形或文字沒有納入（NotDrawn、MissingText）。引擎日後新增的原因也請使用者核對
+        // 圖形或文字沒有納入（NotDrawn、MissingText、UnmappedText）。引擎日後新增的原因也請使用者核對
         _ => true,
     }
 }

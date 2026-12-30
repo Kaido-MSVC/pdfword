@@ -1,7 +1,7 @@
 //! 批次轉換：決定輸出路徑、以 rayon 平行轉換、支援取消與進度回報。
 
 use crate::convert::{self, Review};
-use crate::extract::{ExtractError, Protection};
+use crate::extract::{ExtractError, NoText, Protection};
 use crate::output::{self, Committed, Format, Reservations};
 use stardust_sea_pdf::Password;
 use std::collections::VecDeque;
@@ -26,6 +26,11 @@ pub enum Status {
     },
     /// 因檔案的保護設定而沒有轉換，不計入一般失敗。
     Protected(Protection, Format),
+    /// 沒有文字可以輸出，沒有產生檔案，不計入一般失敗。
+    NoText {
+        reason: NoText,
+        warnings: Vec<String>,
+    },
     Failed(String),
     Cancelled,
 }
@@ -201,6 +206,9 @@ pub fn start(request: Request, on_event: impl Fn(Event) + Send + Sync + 'static)
                 Ok((_, Committed::Skipped(output))) => Status::Skipped { output },
                 Err(ExtractError::Cancelled) => Status::Cancelled,
                 Err(ExtractError::Protected(protection)) => Status::Protected(protection, format),
+                Err(ExtractError::NoText { reason, warnings }) => {
+                    Status::NoText { reason, warnings }
+                }
                 Err(e) => Status::Failed(e.to_string()),
             };
             on_event(Event::Finished(i, status));

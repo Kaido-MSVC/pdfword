@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 輸出副檔名不支援時的訊息。
-pub(crate) const UNSUPPORTED_OUTPUT: &str = "輸出副檔名須為 .docx、.odt 或 .md";
+pub(crate) const UNSUPPORTED_OUTPUT: &str = "輸出副檔名須為 .docx、.odt、.md 或 .txt";
 
 /// 輸出需要使用者與原稿核對的原因。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -45,12 +45,12 @@ impl Outcome {
     }
 }
 
-/// 依輸出副檔名轉成 DOCX、ODT 或 Markdown。在新暫存檔寫出並確認完成後才提交。
+/// 依輸出副檔名轉成 DOCX、ODT、Markdown 或 TXT。在新暫存檔寫出並確認完成後才提交。
 ///
 /// `password` 可以是使用者或擁有者密碼，不需要密碼的檔案不受影響。
 ///
 /// # Errors
-/// 無法讀寫、輸出副檔名不支援、取消或提交失敗時回傳錯誤。
+/// 無法讀寫、輸出副檔名不支援、取消、提交失敗，或輸出 TXT 而沒有任何文字時回傳錯誤。
 pub fn convert_file(
     input: &Path,
     target: &Target,

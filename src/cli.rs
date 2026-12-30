@@ -71,7 +71,7 @@ fn run_with(args: impl IntoIterator<Item = OsString>, stdin: impl BufRead) -> Re
         }
     }
     let [input, output] = paths.as_slice() else {
-        return Err("用法：pdfword-cli <輸入.pdf> <輸出.docx|輸出.odt|輸出.md> [--overwrite] [--password-stdin]".into());
+        return Err("用法：pdfword-cli <輸入.pdf> <輸出.docx|輸出.odt|輸出.md|輸出.txt> [--overwrite] [--password-stdin]".into());
     };
     let Some(format) = Format::from_path(output) else {
         return Err(convert::UNSUPPORTED_OUTPUT.into());
@@ -105,11 +105,17 @@ fn run_with(args: impl IntoIterator<Item = OsString>, stdin: impl BufRead) -> Re
                 _ => message,
             }
         }
+        ExtractError::NoText { reason, warnings } => {
+            for message in warnings {
+                eprintln!("{message}");
+            }
+            format!("轉換失敗：{reason}")
+        }
         other => format!("轉換失敗：{other}"),
     })?;
     if matches!(committed, crate::output::Committed::Skipped(_)) {
         return Err(match format {
-            Format::Docx | Format::Odt => "輸出檔已存在".into(),
+            Format::Docx | Format::Odt | Format::Txt => "輸出檔已存在".into(),
             Format::Markdown => MARKDOWN_EXISTS.into(),
         });
     }
@@ -119,10 +125,18 @@ fn run_with(args: impl IntoIterator<Item = OsString>, stdin: impl BufRead) -> Re
     if format == Format::Odt {
         eprintln!("ODT 的字型、換行及分頁可能隨文書軟體而變動。");
     }
+    if format == Format::Txt && outcome.no_text {
+        eprintln!("{}", crate::output::SPARSE_TXT);
+    }
     println!(
-        "完成：{} 頁，{:?}，無文字層={}，整頁圖片={}，警告={}，已修復={}，內容不完整={}，幾乎沒有內容={}",
+        "完成：{} 頁，{:?}，{}={}，整頁圖片={}，警告={}，已修復={}，內容不完整={}，幾乎沒有內容={}",
         outcome.pages,
         start.elapsed(),
+        if format == Format::Txt {
+            "文字很少"
+        } else {
+            "無文字層"
+        },
         outcome.no_text,
         outcome.picture_pages,
         outcome.diagnostics.len(),
@@ -235,8 +249,8 @@ mod tests {
         }
         assert_eq!(fs::read(dir.join("輸出.md")).unwrap(), before);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "不應改用其他名稱");
-        let message = convert("輸出.txt", &[]).expect_err("不支援的副檔名");
-        assert!(message.contains(".md"), "{message}");
+        let message = convert("輸出.rtf", &[]).expect_err("不支援的副檔名");
+        assert!(message.contains(".txt"), "{message}");
         fs::remove_dir_all(dir).unwrap();
     }
 }
