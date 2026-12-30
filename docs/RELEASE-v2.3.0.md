@@ -60,8 +60,9 @@ TXT 輸出：
 | 其他格式 | 通過。66 份測試 PDF 的 DOCX、ODT 與 Markdown，和 v2.2.0 的輸出逐位元組相同。比對後只修改了提示文字與版本號，沒有修改轉換程式。 |
 | 圖形介面 | 通過。以試用版操作 TXT 轉換與「關於」視窗。 |
 | 封裝內容 | 通過。MSI 與 ZIP 內的檔案相同，版本與授權聲明正確，安裝規則和 v2.2.0 的 MSI 相同。 |
+| MSI 升級 | 通過。使用者已由 v2.2.0 升級，安裝位置、捷徑、設定與轉換都正常。 |
 
-未驗收的項目：實際安裝、升級、解除安裝與 exFAT 隨身碟。
+未驗收的項目：解除安裝與 exFAT 隨身碟。
 
 `cargo audit` 列出 3 則漏洞：zbus 5.19.0 的 [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) 與 [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html)，以及 zvariant 5.15.1 的 [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html)。Windows 版不含這兩個套件。這一版沒有進行完整的安全審查。
 
@@ -125,7 +126,8 @@ Tested on Windows 11 on 2026-12-30.
 | Other formats | Passed. DOCX, ODT, and Markdown output for 66 test PDFs is byte-for-byte identical to v2.2.0. Only message text and the version number changed after this comparison, not the conversion code. |
 | GUI | Passed. TXT conversion and the About window were checked in a trial build. |
 | Package contents | Passed. The MSI and ZIP contain the same files, the version and license notices are correct, and the installation rules match the v2.2.0 MSI. |
+| MSI upgrade | Passed. The user upgraded from v2.2.0. The install location, shortcuts, settings, and conversion all work. |
 
-Not tested: installing, upgrading, uninstalling, and exFAT drives.
+Not tested: uninstalling and exFAT drives.
 
 `cargo audit` reports 3 vulnerabilities: [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) and [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html) in zbus 5.19.0, and [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html) in zvariant 5.15.1. The Windows version does not include these packages. No full security review was performed for this version.
