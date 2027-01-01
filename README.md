@@ -26,6 +26,7 @@ TXT 的編碼為 UTF-8（沒有 BOM），以 LF 換行，頁與頁之間空一�
 限制：
 
 - 不含 OCR，掃描 PDF 只會得到圖片。輸出 TXT 時，只能取出檔案原本就有的辨識文字。
+- 格子密集的表格（例如信用卡申請表）可能無法完整還原，請與原稿核對。
 - 沒有框線的表格在 Markdown 中不會變成表格，欄位以空白分開。
 - 加密檔支援 RC4、AES-128 與 AES-256，不支援公開金鑰等其他加密方式。
 
@@ -37,7 +38,7 @@ TXT 的編碼為 UTF-8（沒有 BOM），以 LF 換行，頁與頁之間空一�
 
 從 [最新版本](https://github.com/Kaido-MSVC/pdfword/releases/latest) 下載 Windows x64 的 MSI 安裝程式、Portable ZIP，以及用來核對封包的 SHA256SUMS.txt。
 
-[v2.3.0 發布說明](docs/RELEASE-v2.3.0.md) 列出這一版的變更、驗收範圍及已知限制。舊版見 [Releases](https://github.com/Kaido-MSVC/pdfword/releases)，以及 [v2.2.0](docs/RELEASE-v2.2.0.md)、[v2.1.0](docs/RELEASE-v2.1.0.md)、[v2.0.0](docs/RELEASE-v2.0.0.md)、[v1.0.0](docs/RELEASE-v1.0.0.md) 與 [v0.1.1](docs/RELEASE-v0.1.1.md) 的發布說明。
+[v2.4.0 發布說明](docs/RELEASE-v2.4.0.md) 列出這一版的變更、驗收範圍及已知限制。舊版見 [Releases](https://github.com/Kaido-MSVC/pdfword/releases)，以及 [v2.3.0](docs/RELEASE-v2.3.0.md)、[v2.2.0](docs/RELEASE-v2.2.0.md)、[v2.1.0](docs/RELEASE-v2.1.0.md)、[v2.0.0](docs/RELEASE-v2.0.0.md)、[v1.0.0](docs/RELEASE-v1.0.0.md) 與 [v0.1.1](docs/RELEASE-v0.1.1.md) 的發布說明。
 
 由舊版升級時，MSI 會沿用原本的安裝位置，仍可在安裝畫面修改。v0.1.3 的自訂位置除外。
 
@@ -50,7 +51,7 @@ TXT 的編碼為 UTF-8（沒有 BOM），以 LF 換行，頁與頁之間空一�
 | 項目 | 採用 | 授權 |
 |---|---|---|
 | GUI | Slint 1.19.1（winit + femtovg/software 渲染） | Slint Royalty-free 2.0（需顯示 AboutSlint，已放在「說明 → 關於」） |
-| PDF 解析與 DOCX、ODT、Markdown、TXT 輸出 | [stardust-sea-pdf](https://github.com/Kaido-MSVC/stardust-sea-pdf) 1.0.0-rc.2 | MIT；內含的 JPEG 元件另依 MIT／Apache-2.0 與 IJG，Adobe 資料另依 BSD-3-Clause 等聲明 |
+| PDF 解析與 DOCX、ODT、Markdown、TXT 輸出 | [stardust-sea-pdf](https://github.com/Kaido-MSVC/stardust-sea-pdf) 1.0.0 | MIT；內含的 JPEG 元件另依 MIT／Apache-2.0 與 IJG，Adobe 資料另依 BSD-3-Clause 等聲明 |
 | 平行處理 | rayon 1.12.0 | MIT/Apache-2.0 |
 | 檔案對話方塊 | rfd 0.18.0 | MIT |
 | 連結器 | LLVM lld-link 23（`.cargo/config.toml`），靜態 CRT | 建置工具，不散布 |
@@ -72,6 +73,12 @@ pwsh -File scripts\build.ps1          # 產生 dist\pdfword-<版本>-portable-x6
 ```
 
 封裝隨附 `pdfword-cli.exe`。用法為 `pdfword-cli.exe "輸入.pdf" "輸出.docx"`，改用 `.odt`、`.md` 或 `.txt` 副檔名則輸出 ODT、Markdown 或 TXT。預設略過既有同名檔，需覆寫時加上 `--overwrite`。Markdown 不覆寫，`.md` 或 `.files` 資料夾已存在時回報錯誤。加上 `--password-stdin` 會由標準輸入讀取一行 UTF-8 密碼，只去掉結尾的換行；密碼不能寫在參數裡。加上 `--version` 只顯示版本。
+
+### 更新 stardust-sea-pdf
+
+stardust-sea-pdf 只以標籤發布。修改 `Cargo.toml` 的標籤後執行 `cargo update -p stardust-sea-pdf`，再檢查 `Cargo.lock` 的差異。
+
+cargo 可能順帶把 `bindgen` 相依的 `syn` 換成另一個版本（例如 3.0.9 改為 2.0.119）。這不是必要的變動，還原該行，再以 `cargo metadata --locked --format-version 1` 確認即可。之後的建置與測試都加上 `--locked`。
 
 ## 程式結構
 

@@ -2662,8 +2662,8 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------
 適用於：
-  stardust-sea-pdf 1.0.0-rc.2（MIT）
-  stardust-sea-pdf-engine 1.0.0-rc.2（MIT）
+  stardust-sea-pdf 1.0.0（MIT）
+  stardust-sea-pdf-engine 1.0.0（MIT）
 
 MIT License
 
@@ -2686,8 +2686,8 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------
 適用於：
-  stardust-sea-pdf 1.0.0-rc.2（MIT）
-  stardust-sea-pdf-engine 1.0.0-rc.2（MIT）
+  stardust-sea-pdf 1.0.0（MIT）
+  stardust-sea-pdf-engine 1.0.0（MIT）
 
 # Third-party notices
 
