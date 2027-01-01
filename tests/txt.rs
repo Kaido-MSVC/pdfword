@@ -131,12 +131,12 @@ fn reference(source: &[u8], password: Option<&str>) -> Result<(Vec<u8>, Vec<Stri
     let password = password.map(|text| Password::new(text).expect("測試密碼不會太長"));
     let cancel = AtomicBool::new(false);
     let mut reader = Reader::open(source, password.as_ref(), &cancel)?;
-    let (text, warnings) = write_text(&mut reader, &Options::default(), Vec::new())?;
+    let (text, warnings) = write_text(&mut reader, &Options::default(), Vec::new(), |_| {})?;
     let warnings = warnings
         .iter()
         .map(|warning| match warning.page {
-            0 => format!("整份文件：{warning}"),
-            page => format!("第 {page} 頁：{warning}"),
+            None => format!("整份文件：{warning}"),
+            Some(page) => format!("第 {page} 頁：{warning}"),
         })
         .collect();
     Ok((text, warnings))

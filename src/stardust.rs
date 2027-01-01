@@ -5,10 +5,10 @@ use crate::extract::{ExtractError, Protection};
 use crate::markdown;
 use crate::output::{self, Committed, Format, Reservations, Target, TempFile};
 use crate::text;
-use stardust_sea_pdf::convert::{Options, Prepared, WarningCause, prepare};
-use stardust_sea_pdf::engine::{InstalledFonts, content};
-use stardust_sea_pdf::model::{Block, Figure, PageLayout, Run, RunKind};
-use stardust_sea_pdf::{Error, Password, output as engine_output};
+use stardust_sea_pdf::convert::{Options, PageSummary, Prepared, WarningCause, prepare};
+use stardust_sea_pdf::{
+    Error, InstalledFonts, PageWarningCause, Password, output as engine_output,
+};
 use std::any::Any;
 use std::fmt::Display;
 use std::fs::File;
@@ -53,7 +53,7 @@ pub(crate) fn convert(
             progress(PREPARE_SHARE * done.fraction());
         })
         .map_err(|error| convert_error(&error, password))?;
-        let package = |write: &dyn Fn(&mut BufWriter<File>) -> io::Result<()>| {
+        let package = |write: &dyn Fn(&mut BufWriter<File>) -> Result<(), Error>| {
             let temp = write_temp(&target.path, format, cancel, write)?;
             if cancel.load(Ordering::Relaxed) {
                 return Err(ExtractError::Cancelled);
@@ -76,15 +76,16 @@ pub(crate) fn convert(
     })
 }
 
-/// 寫入 `target` 旁的新暫存檔。`write` 失敗時暫存檔隨即刪除。
+/// 以引擎的 `write` 寫入 `target` 旁的新暫存檔。失敗時暫存檔隨即刪除。
 pub(crate) fn write_temp(
     target: &Path,
     format: Format,
     cancel: &AtomicBool,
-    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<(), Error>,
 ) -> Result<TempFile, ExtractError> {
-    let write =
-        |out: &mut BufWriter<File>| write(out).map_err(|error| write_error(&error, format, cancel));
+    let write = |out: &mut BufWriter<File>| {
+        write(out).map_err(|error| WriteFailure::from_engine(&error, cancel).into_error(format))
+    };
     write_temp_with(target, format, cancel, write).map(|(temp, ())| temp)
 }
 
@@ -106,7 +107,7 @@ pub(crate) fn write_temp_with<T>(
     let mut out = BufWriter::new(file);
     let result = write(&mut out)?;
     out.flush()
-        .map_err(|error| write_error(&error, format, cancel))?;
+        .map_err(|error| WriteFailure::from_io(&error, cancel).into_error(format))?;
     Ok((temp, result))
 }
 
@@ -151,13 +152,51 @@ pub(crate) fn convert_error(error: &Error, password: Option<&Password>) -> Extra
     }
 }
 
-pub(crate) fn write_error(error: &io::Error, format: Format, cancel: &AtomicBool) -> ExtractError {
-    match error.kind() {
-        io::ErrorKind::Interrupted if cancel.load(Ordering::Relaxed) => ExtractError::Cancelled,
-        io::ErrorKind::InvalidData => {
-            ExtractError::Other(format!("內容無法表示為 {format}：{error}"))
+/// 寫出失敗的種類與細節。
+///
+/// 引擎的錯誤不能由外部建立，因此分類與訊息分開，讓訊息可以單獨測試。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WriteFailure {
+    Cancelled,
+    /// 內容無法以輸出格式表示。
+    Unrepresentable(String),
+    /// 沒有寫完，例如磁碟空間不足或超過大小上限。
+    Incomplete(String),
+}
+
+impl WriteFailure {
+    /// 引擎寫出時的錯誤。
+    fn from_engine(error: &Error, cancel: &AtomicBool) -> Self {
+        match error {
+            Error::Cancelled if cancel.load(Ordering::Relaxed) => Self::Cancelled,
+            Error::Unsupported(problem) => Self::Unrepresentable(problem.to_string()),
+            Error::Write { source, .. } => Self::from_io(source, cancel),
+            other => Self::Incomplete(other.to_string()),
         }
-        _ => ExtractError::Other(format!("無法寫入完整輸出：{error}")),
+    }
+
+    /// 本程式自己寫檔時的錯誤。
+    pub(crate) fn from_io(error: &io::Error, cancel: &AtomicBool) -> Self {
+        if error.kind() == io::ErrorKind::Interrupted && cancel.load(Ordering::Relaxed) {
+            Self::Cancelled
+        } else {
+            Self::Incomplete(error.to_string())
+        }
+    }
+
+    /// 給使用者看的結果。
+    pub(crate) fn into_error(self, format: Format) -> ExtractError {
+        match self {
+            Self::Cancelled => ExtractError::Cancelled,
+            Self::Unrepresentable(detail) => {
+                // 引擎的說明以相同的意思開頭，不重複
+                let detail = detail
+                    .strip_prefix("無法表示為輸出格式：")
+                    .unwrap_or(&detail);
+                ExtractError::Other(format!("內容無法表示為 {format}：{detail}"))
+            }
+            Self::Incomplete(detail) => ExtractError::Other(format!("無法寫入完整輸出：{detail}")),
+        }
     }
 }
 
@@ -178,14 +217,16 @@ pub(crate) fn commit_error(error: &io::Error, format: Format) -> ExtractError {
 }
 
 fn outcome(document: &Prepared) -> Outcome {
-    let characters = document.pages.iter().map(characters).sum();
-    let mut outcome = Outcome::new(document.pages.len(), characters);
+    let pages = document.summaries();
+    let characters = pages.iter().map(|page| page.characters).sum();
+    let mut outcome = Outcome::new(pages.len(), characters);
     outcome.picture_pages = document.picture_pages().count();
     let causes = || document.warnings.iter().map(|warning| &warning.cause);
     outcome.review = Review {
         rebuilt: causes().any(is_rebuilt),
         incomplete: causes().any(is_incomplete),
-        nearly_empty: outcome.no_text && nearly_empty(document),
+        nearly_empty: outcome.no_text
+            && nearly_empty(pages.iter().map(|page| content(document, page))),
     };
     outcome.diagnostics = document
         .warnings
@@ -195,22 +236,22 @@ fn outcome(document: &Prepared) -> Outcome {
     outcome
 }
 
-/// 給使用者看的警告。頁碼由 1 起算，0 代表整份文件。
-pub(crate) fn diagnostic(page: usize, warning: &impl Display) -> String {
+/// 給使用者看的警告。頁碼由 1 起算，`None` 代表整份文件。
+pub(crate) fn diagnostic(page: Option<usize>, warning: &impl Display) -> String {
     match page {
-        0 => format!("整份文件：{warning}"),
-        page => format!("第 {page} 頁：{warning}"),
+        None => format!("整份文件：{warning}"),
+        Some(page) => format!("第 {page} 頁：{warning}"),
     }
 }
 
 /// 檔案的索引損壞並已修復。引擎將權限不一致等整份文件的警告也放在同一類，需另外排除。
 pub(crate) fn is_rebuilt(cause: &WarningCause) -> bool {
-    matches!(cause, WarningCause::Rebuilt(warning) if warning.cause == content::WarningCause::Rebuilt)
+    matches!(cause, WarningCause::Document(warning) if warning.cause == PageWarningCause::Rebuilt)
 }
 
 /// 原稿看得見的內容沒有出現在輸出中。改以圖片或近似方式表示的不算，權限設定的問題也不算。
 pub(crate) fn is_incomplete(cause: &WarningCause) -> bool {
-    use content::WarningCause as Flaw;
+    use PageWarningCause as Flaw;
     match cause {
         WarningCause::Content(warning) | WarningCause::Appearance(warning) => !matches!(
             warning.cause,
@@ -223,7 +264,7 @@ pub(crate) fn is_incomplete(cause: &WarningCause) -> bool {
                 | Flaw::UsageRestricted
         ),
         // 修復另有提示。看不見的文字在原稿上也看不見
-        WarningCause::Rebuilt(_)
+        WarningCause::Document(_)
         | WarningCause::Redrawn { .. }
         | WarningCause::GlyphsAsPicture { .. }
         | WarningCause::ShapesAsPicture { .. }
@@ -237,18 +278,30 @@ pub(crate) fn is_incomplete(cause: &WarningCause) -> bool {
 /// 一頁少於這個字數，而且沒有可用的圖片時，視為沒有內容。
 const MIN_PAGE_CHARACTERS: usize = 10;
 
+/// 一頁的字數，以及可用的圖片數。
+#[derive(Debug, Clone, Copy)]
+struct PageContent {
+    characters: usize,
+    /// 不含無法解碼、只留下空白位置的圖片。
+    pictures: usize,
+}
+
+fn content(document: &Prepared, page: &PageSummary) -> PageContent {
+    PageContent {
+        characters: page.characters,
+        pictures: page
+            .pictures
+            .saturating_sub(blank_images(document, page.page)),
+    }
+}
+
 /// 至少九成的頁面沒有內容。
-fn nearly_empty(document: &Prepared) -> bool {
-    let filled = document
-        .pages
-        .iter()
-        .zip(1..)
-        .filter(|&(page, number)| {
-            characters(page) >= MIN_PAGE_CHARACTERS
-                || pictures(page) > blank_images(document, number)
-        })
+fn nearly_empty(pages: impl ExactSizeIterator<Item = PageContent>) -> bool {
+    let total = pages.len();
+    let filled = pages
+        .filter(|page| page.characters >= MIN_PAGE_CHARACTERS || page.pictures > 0)
         .count();
-    !document.pages.is_empty() && filled * 10 <= document.pages.len()
+    total > 0 && filled * 10 <= total
 }
 
 /// 一頁中無法解碼、只留下空白位置的圖片數。
@@ -256,155 +309,165 @@ fn blank_images(document: &Prepared, page: usize) -> usize {
     document
         .warnings
         .iter()
-        .filter(|warning| warning.page == page)
+        .filter(|warning| warning.page == Some(page))
         .filter_map(|warning| match &warning.cause {
-            WarningCause::Content(flaw) if flaw.cause == content::WarningCause::BlankImage => {
-                Some(flaw.count)
+            WarningCause::Content(flaw) if flaw.cause == PageWarningCause::BlankImage => {
+                Some(flaw.count.unwrap_or(1))
             }
             _ => None,
         })
         .sum()
 }
 
-/// 段落與表格儲存格中的文字與行內圖片。
-fn block_runs(blocks: &[Block]) -> impl Iterator<Item = &Run> {
-    blocks
-        .iter()
-        .flat_map(|block| match block {
-            Block::Paragraph(paragraph) => vec![paragraph],
-            Block::Table(table) => table
-                .rows
-                .iter()
-                .flat_map(|row| &row.cells)
-                .flat_map(|cell| &cell.paragraphs)
-                .collect(),
-            Block::Separator(_) => Vec::new(),
-        })
-        .flat_map(|paragraph| &paragraph.runs)
-}
-
-/// 一頁的內文、頁首與頁尾，不含固定位置的圖片與文字框。
-fn page_runs(page: &PageLayout) -> impl Iterator<Item = &Run> {
-    let edges = page.header.iter().chain(&page.footer);
-    block_runs(&page.blocks).chain(edges.flat_map(|paragraph| &paragraph.runs))
-}
-
-/// 一頁中的圖片數，包含留白的圖片與側欄文字框內的圖片。
-fn pictures(page: &PageLayout) -> usize {
-    page_runs(page).map(run_pictures).sum::<usize>()
-        + page.floats.iter().map(figure_pictures).sum::<usize>()
-}
-
-fn run_pictures(run: &Run) -> usize {
-    match &run.kind {
-        RunKind::Figure(figure) => figure_pictures(figure),
-        _ => 0,
-    }
-}
-
-fn figure_pictures(figure: &Figure) -> usize {
-    usize::from(figure.picture.is_some())
-        + block_runs(&figure.blocks).map(run_pictures).sum::<usize>()
-}
-
-/// 一頁中可編輯的非空白字元數，用來判斷是否沒有文字層。
-fn characters(page: &PageLayout) -> usize {
-    page_runs(page).map(run_characters).sum::<usize>()
-        + page.floats.iter().map(figure_characters).sum::<usize>()
-}
-
-/// 文字的字元數。行內圖片計算其中的文字。
-fn run_characters(run: &Run) -> usize {
-    match &run.kind {
-        RunKind::Figure(figure) => figure_characters(figure),
-        _ => run.text.chars().filter(|c| !c.is_whitespace()).count(),
-    }
-}
-
-/// 圖片標籤與側欄文字框的字元數。
-fn figure_characters(figure: &Figure) -> usize {
-    let labels = figure.labels.iter().flat_map(|label| &label.runs);
-    labels
-        .chain(block_runs(&figure.blocks))
-        .map(run_characters)
-        .sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stardust_sea_pdf::model::{Cell, Paragraph, Row, Table};
+    use stardust_sea_pdf::reader::Reader;
+    use stardust_sea_pdf::text;
     use std::fs;
 
-    fn paragraph(run: Run) -> Paragraph {
-        Paragraph {
-            runs: vec![run],
-            ..Paragraph::default()
-        }
-    }
-
-    fn text(text: &str) -> Run {
-        Run {
-            text: text.to_owned(),
-            ..Run::default()
-        }
-    }
-
-    /// 只有一個側欄文字框的文件。
-    fn sidebar_only(blocks: Vec<Block>) -> Prepared {
-        let mut document = prepare(
-            &fs::read("tests/fixtures/text.pdf").expect("無法讀取測試檔"),
-            &Options::default(),
-            &AtomicBool::new(false),
-            |_| {},
-        )
-        .expect("測試檔應可轉換");
-        document.warnings.clear();
-        document.pages = vec![PageLayout {
-            floats: vec![Figure {
-                blocks,
-                ..Figure::default()
-            }],
-            ..PageLayout::default()
-        }];
-        document
+    /// 每頁為（字數, 可用的圖片數）。
+    fn is_nearly_empty(pages: &[(usize, usize)]) -> bool {
+        nearly_empty(pages.iter().map(|&(characters, pictures)| PageContent {
+            characters,
+            pictures,
+        }))
     }
 
     #[test]
-    fn text_in_sidebar_boxes_counts_as_text() {
-        let table = Table {
-            rows: vec![Row {
-                cells: vec![Cell {
-                    paragraphs: vec![paragraph(text("表格 文字"))],
-                    ..Cell::default()
-                }],
-                ..Row::default()
-            }],
-            ..Table::default()
-        };
-        let document = sidebar_only(vec![
-            Block::Paragraph(paragraph(text("側欄 段落的文字"))),
-            Block::Table(table),
-        ]);
-        assert_eq!(characters(&document.pages[0]), 11);
-        let outcome = outcome(&document);
-        assert!(!outcome.no_text);
-        assert_eq!(outcome.review, Review::default());
+    fn nearly_empty_needs_nine_tenths_of_pages_without_content() {
+        assert!(!is_nearly_empty(&[]), "沒有頁面時不判斷");
+        assert!(is_nearly_empty(&[(0, 0)]));
+        assert!(is_nearly_empty(&[(MIN_PAGE_CHARACTERS - 1, 0)]));
+        assert!(!is_nearly_empty(&[(MIN_PAGE_CHARACTERS, 0)]));
+        assert!(!is_nearly_empty(&[(0, 1)]), "圖片也是內容");
+        let mut pages = [(0, 0); 10];
+        pages[3] = (0, 1);
+        assert!(is_nearly_empty(&pages));
+        pages[7] = (500, 0);
+        assert!(!is_nearly_empty(&pages));
+    }
+
+    fn message(failure: WriteFailure, format: Format) -> String {
+        match failure.into_error(format) {
+            ExtractError::Other(message) => message,
+            other => panic!("應為一般錯誤：{other:?}"),
+        }
     }
 
     #[test]
-    fn pictures_in_sidebar_boxes_count_as_content() {
-        let picture = Run {
-            kind: RunKind::Figure(Box::new(Figure {
-                picture: Some(0),
-                ..Figure::default()
-            })),
-            ..Run::default()
+    fn write_failure_messages_name_the_format_and_the_reason() {
+        for (format, name) in [
+            (Format::Docx, "DOCX"),
+            (Format::Odt, "ODT"),
+            (Format::Markdown, "Markdown"),
+            (Format::Txt, "TXT"),
+        ] {
+            let expected = format!("內容無法表示為 {name}：表格欄寬無效");
+            for detail in ["表格欄寬無效", "無法表示為輸出格式：表格欄寬無效"]
+            {
+                let failure = WriteFailure::Unrepresentable(detail.to_owned());
+                assert_eq!(message(failure, format), expected);
+            }
+            let failure = WriteFailure::Incomplete("輸出的檔案超過 512 MiB 的上限".to_owned());
+            assert_eq!(
+                message(failure, format),
+                "無法寫入完整輸出：輸出的檔案超過 512 MiB 的上限"
+            );
+            assert!(matches!(
+                WriteFailure::Cancelled.into_error(format),
+                ExtractError::Cancelled
+            ));
+        }
+    }
+
+    #[test]
+    fn write_failures_are_classified_by_their_cause() {
+        let interrupted = io::Error::from(io::ErrorKind::Interrupted);
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        let running = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(true);
+        let incomplete = |text: String| WriteFailure::Incomplete(text);
+
+        // 使用者沒有取消時，中斷屬於寫入失敗
+        for (error, cancel, expected) in [
+            (&interrupted, &cancelled, WriteFailure::Cancelled),
+            (&interrupted, &running, incomplete(interrupted.to_string())),
+            (&full, &running, incomplete(full.to_string())),
+            (&full, &cancelled, incomplete(full.to_string())),
+        ] {
+            assert_eq!(WriteFailure::from_io(error, cancel), expected);
+        }
+        for (error, cancel, expected) in [
+            (Error::Cancelled, &cancelled, WriteFailure::Cancelled),
+            (Error::Cancelled, &running, incomplete("已取消".to_owned())),
+            (
+                Error::NoPages,
+                &running,
+                incomplete(Error::NoPages.to_string()),
+            ),
+        ] {
+            assert_eq!(WriteFailure::from_engine(&error, cancel), expected);
+        }
+    }
+
+    /// `Error::Unsupported` 不能直接建立，由讀取壓縮方式不存在的頁面取得。
+    #[test]
+    fn unsupported_content_is_classified_as_unrepresentable() {
+        let pdf = "%PDF-1.4\n\
+             1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n\
+             4 0 obj\n<< /Length 1 /Filter /Synthetic >>\nstream\nq\nendstream\nendobj\n\
+             trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n12\n%%EOF\n";
+        let cancel = AtomicBool::new(false);
+        let error = Reader::open(pdf.as_bytes(), None, &cancel)
+            .and_then(|mut reader| reader.page_text(1, &text::Options::default()))
+            .expect_err("頁面應無法讀取");
+        let Error::Unsupported(problem) = &error else {
+            panic!("應為未支援：{error:?}");
         };
-        let document = sidebar_only(vec![Block::Paragraph(paragraph(picture))]);
-        assert_eq!(pictures(&document.pages[0]), 1);
-        assert!(!nearly_empty(&document));
-        assert!(nearly_empty(&sidebar_only(Vec::new())));
+        assert_eq!(
+            WriteFailure::from_engine(&error, &cancel),
+            WriteFailure::Unrepresentable(problem.to_string())
+        );
+    }
+
+    /// 空間不足的輸出端，讓引擎回報真正的寫入錯誤。
+    struct FullDisk;
+
+    impl Write for FullDisk {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn engine_write_errors_keep_the_system_reason() {
+        let cancel = AtomicBool::new(false);
+        let source = fs::read("tests/fixtures/text.pdf").expect("無法讀取測試檔");
+        let document =
+            prepare(&source, &Options::default(), &cancel, |_| {}).expect("測試檔應可轉換");
+        let docx = engine_output::write_docx(&document, FullDisk, &cancel).map(drop);
+        let odt = engine_output::write_odt(&document, FullDisk, &cancel).map(drop);
+        let markdown =
+            engine_output::write_markdown(&document, FullDisk, "x.files", &cancel).map(drop);
+        let reason = io::Error::from(io::ErrorKind::StorageFull).to_string();
+        for (result, format) in [
+            (docx, Format::Docx),
+            (odt, Format::Odt),
+            (markdown, Format::Markdown),
+        ] {
+            let error = result.expect_err("寫入應失敗");
+            assert_eq!(
+                message(WriteFailure::from_engine(&error, &cancel), format),
+                format!("無法寫入完整輸出：{reason}")
+            );
+        }
     }
 
     #[test]
@@ -423,27 +486,17 @@ mod tests {
         let path = dir.join("既有.docx");
         fs::write(&path, b"original").expect("無法建立既有目標");
         let cancel = AtomicBool::new(false);
-        let partial = |out: &mut BufWriter<fs::File>, kind| {
-            out.write_all(&vec![0; 100_000])?;
-            Err(io::Error::from(kind))
+        let partial = |out: &mut BufWriter<fs::File>, failure: WriteFailure| {
+            out.write_all(&vec![0; 100_000]).expect("應可寫入暫存檔");
+            Err::<(), _>(failure.into_error(Format::Docx))
         };
 
-        let failed = write_temp(&path, Format::Docx, &cancel, |out| {
-            partial(out, io::ErrorKind::StorageFull)
-        });
-        assert!(matches!(failed, Err(ExtractError::Other(_))));
-        for (format, name) in [
-            (Format::Docx, "DOCX"),
-            (Format::Odt, "ODT"),
-            (Format::Markdown, "Markdown"),
+        for failure in [
+            WriteFailure::Incomplete("空間不足".to_owned()),
+            WriteFailure::Unrepresentable("表格欄寬無效".to_owned()),
         ] {
-            let failed = write_temp(&path, format, &cancel, |out| {
-                partial(out, io::ErrorKind::InvalidData)
-            });
-            let Err(ExtractError::Other(message)) = failed else {
-                panic!("無法表示的內容應失敗");
-            };
-            assert!(message.contains(&format!("無法表示為 {name}")), "{message}");
+            let failed = write_temp_with(&path, Format::Docx, &cancel, |out| partial(out, failure));
+            assert!(matches!(failed, Err(ExtractError::Other(_))));
         }
 
         let panicked =
@@ -452,7 +505,8 @@ mod tests {
 
         cancel.store(true, Ordering::Relaxed);
         let cancelled = write_temp(&path, Format::Odt, &cancel, |out| {
-            partial(out, io::ErrorKind::Interrupted)
+            out.write_all(&vec![0; 100_000]).expect("應可寫入暫存檔");
+            Err(Error::Cancelled)
         });
         assert!(matches!(cancelled, Err(ExtractError::Cancelled)));
 

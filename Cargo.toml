@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 slint = { version = "=1.19.1", features = ["unstable-winit-030"] }
-stardust-sea-pdf = { git = "https://github.com/Kaido-MSVC/stardust-sea-pdf", tag = "v0.14.0" }
+stardust-sea-pdf = { git = "https://github.com/Kaido-MSVC/stardust-sea-pdf", tag = "v1.0.0-rc.1" }
 rayon = "=1.12.0"
 rfd = "=0.18.0"
 serde = { version = "=1.0.229", features = ["derive"] }

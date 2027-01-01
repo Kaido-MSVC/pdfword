@@ -50,7 +50,7 @@ TXT 的編碼為 UTF-8（沒有 BOM），以 LF 換行，頁與頁之間空一�
 | 項目 | 採用 | 授權 |
 |---|---|---|
 | GUI | Slint 1.19.1（winit + femtovg/software 渲染） | Slint Royalty-free 2.0（需顯示 AboutSlint，已放在「說明 → 關於」） |
-| PDF 解析與 DOCX、ODT、Markdown、TXT 輸出 | [stardust-sea-pdf](https://github.com/Kaido-MSVC/stardust-sea-pdf) 0.14.0 | MIT；內含的 JPEG 元件另依 MIT／Apache-2.0 與 IJG，Adobe 資料另依 BSD-3-Clause 等聲明 |
+| PDF 解析與 DOCX、ODT、Markdown、TXT 輸出 | [stardust-sea-pdf](https://github.com/Kaido-MSVC/stardust-sea-pdf) 1.0.0-rc.1 | MIT；內含的 JPEG 元件另依 MIT／Apache-2.0 與 IJG，Adobe 資料另依 BSD-3-Clause 等聲明 |
 | 平行處理 | rayon 1.12.0 | MIT/Apache-2.0 |
 | 檔案對話方塊 | rfd 0.18.0 | MIT |
 | 連結器 | LLVM lld-link 23（`.cargo/config.toml`），靜態 CRT | 建置工具，不散布 |

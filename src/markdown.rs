@@ -5,7 +5,7 @@
 
 use crate::extract::ExtractError;
 use crate::output::{self, Committed, Format, Reservations, Target, TempFile};
-use crate::stardust::{commit_error, write_error, write_temp};
+use crate::stardust::{WriteFailure, commit_error, write_temp};
 use stardust_sea_pdf::convert::Prepared;
 use stardust_sea_pdf::output::{markdown_pictures, write_markdown};
 use std::fs;
@@ -120,9 +120,9 @@ impl PictureFolder {
             if cancel.load(Ordering::Relaxed) {
                 return Err(ExtractError::Cancelled);
             }
-            folder
-                .add(name, data)
-                .map_err(|error| write_error(&error, Format::Markdown, cancel))?;
+            folder.add(name, data).map_err(|error| {
+                WriteFailure::from_io(&error, cancel).into_error(Format::Markdown)
+            })?;
         }
         Ok(folder)
     }
@@ -221,7 +221,8 @@ mod tests {
     fn write(dest: &Path) -> Result<TempFile, ExtractError> {
         let name = dest.file_name().unwrap().to_string_lossy();
         write_temp(dest, Format::Markdown, &AtomicBool::new(false), |out| {
-            out.write_all(name.as_bytes())
+            out.write_all(name.as_bytes()).expect("應可寫入暫存檔");
+            Ok(())
         })
     }
 

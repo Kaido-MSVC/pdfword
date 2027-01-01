@@ -1,17 +1,15 @@
 //! 純文字輸出：逐頁讀取並直接寫入暫存檔，每頁只讀一次。
 //!
-//! 內容與警告和 `stardust_sea_pdf::output::write_text` 相同。它不回報進度與字數，因此由這裡逐頁讀取。
+//! 內容與警告和 `stardust_sea_pdf::output::write_text` 相同。它不回報字數，因此由這裡逐頁讀取。
 
 use crate::convert::{Outcome, Review};
 use crate::extract::{ExtractError, NoText};
 use crate::output::{self, Committed, Format, Reservations, Target};
-use crate::stardust::{self, commit_error, convert_error, write_error};
+use crate::stardust::{self, WriteFailure, commit_error, convert_error};
 use stardust_sea_pdf::convert::WarningCause;
-use stardust_sea_pdf::engine::document::PdfDocument;
-use stardust_sea_pdf::engine::{Limits, content};
 use stardust_sea_pdf::reader::Reader;
 use stardust_sea_pdf::text::Options;
-use stardust_sea_pdf::{Error, Password};
+use stardust_sea_pdf::{Error, PageWarning, Password};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -56,41 +54,42 @@ struct Extracted {
     flaws: Vec<Flaw>,
 }
 
-/// 一則警告。`page` 由 1 起算，0 代表整份文件。
+/// 一則警告。`page` 由 1 起算，`None` 代表整份文件。
 #[derive(Debug)]
 struct Flaw {
-    page: usize,
-    cause: WarningCause,
+    page: Option<usize>,
+    /// `None` 代表有字元沒有對應的文字。引擎的 `UnmappedText` 不能由外部建立。
+    cause: Option<WarningCause>,
     message: String,
 }
 
 impl Flaw {
-    fn of_document(warning: &content::Warning) -> Self {
+    fn of_document(warning: &PageWarning) -> Self {
         Self {
-            page: 0,
+            page: None,
             message: warning.to_string(),
-            cause: WarningCause::Rebuilt(warning.clone()),
+            cause: Some(WarningCause::Document(warning.clone())),
         }
     }
 
-    fn of_page(page: usize, warning: &content::Warning) -> Self {
+    fn of_page(page: usize, warning: &PageWarning) -> Self {
         let cause = if warning.cause.is_annotation() {
             WarningCause::Appearance
         } else {
             WarningCause::Content
         };
         Self {
-            page,
+            page: Some(page),
             message: warning.to_string(),
-            cause: cause(warning.clone()),
+            cause: Some(cause(warning.clone())),
         }
     }
 
     fn unmapped(page: usize, count: usize) -> Self {
         Self {
-            page,
+            page: Some(page),
             message: format!("{count} 個字元沒有對應的文字，未納入"),
-            cause: WarningCause::UnmappedText { count },
+            cause: None,
         }
     }
 }
@@ -105,10 +104,10 @@ impl Extracted {
 
     fn outcome(&self) -> Outcome {
         let mut outcome = Outcome::new(self.pages, self.characters);
-        let causes = || self.flaws.iter().map(|flaw| &flaw.cause);
+        let causes = || self.flaws.iter().filter_map(|flaw| flaw.cause.as_ref());
         outcome.review = Review {
             rebuilt: causes().any(stardust::is_rebuilt),
-            incomplete: causes().any(stardust::is_incomplete),
+            incomplete: self.unmapped > 0 || causes().any(stardust::is_incomplete),
             // 圖片本來就不會輸出，文字過少時由 `no_text` 提示
             nearly_empty: false,
         };
@@ -128,7 +127,8 @@ fn extract(
     out: &mut impl Write,
 ) -> Result<Extracted, ExtractError> {
     let read_failed = |error: Error| convert_error(&error, password);
-    let write_failed = |error: io::Error| write_error(&error, Format::Txt, cancel);
+    let write_failed =
+        |error: io::Error| WriteFailure::from_io(&error, cancel).into_error(Format::Txt);
     let mut reader = Reader::open(source, password, cancel).map_err(read_failed)?;
     if !reader.allows_copying() {
         return Err(read_failed(Error::CopyingProhibited));
@@ -138,8 +138,6 @@ fn extract(
         flaws: reader.warnings().iter().map(Flaw::of_document).collect(),
         ..Extracted::default()
     };
-    // `Reader` 不提供無法讀取的頁面的警告，遇到時才由引擎另外開啟。頁面內容不會重讀
-    let mut structure = None;
     let mut first_error = None;
     let mut unread = 0_usize;
     for page in 1..=extracted.pages {
@@ -167,22 +165,8 @@ fn extract(
                 out.write_all(b"\n").map_err(write_failed)?;
                 first_error.get_or_insert(error);
                 unread += 1;
-                let document = match &mut structure {
-                    Some(document) => document,
-                    empty => empty.insert(
-                        PdfDocument::open_with_password(
-                            source,
-                            Limits::default(),
-                            cancel,
-                            password,
-                        )
-                        .map_err(|error| read_failed(error.into()))?,
-                    ),
-                };
-                let blank = document
-                    .blank_scene(page - 1)
-                    .map_err(|error| read_failed(error.into()))?;
-                let warnings = blank.warnings.iter();
+                let blank = reader.unread_page_warnings(page).map_err(read_failed)?;
+                let warnings = blank.iter();
                 extracted
                     .flaws
                     .extend(warnings.map(|warning| Flaw::of_page(page, warning)));
