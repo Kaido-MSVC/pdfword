@@ -21,7 +21,7 @@ pdfword 可在 Windows x64 離線批次轉換 PDF。這一版改善表單、漸�
 - 不含文字辨識（OCR）。掃描檔只會得到圖片，不會產生 TXT。
 - 格子密集的表格（例如信用卡申請表）可能無法完整還原，請與原稿核對。
 
-其他限制和 v2.3.0 相同，見 [v2.3.0 發布說明](RELEASE-v2.3.0.md)。
+其他限制和 v2.3.0 相同，見 [v2.3.0 發布說明](https://github.com/Kaido-MSVC/pdfword/releases/tag/v2.3.0)。
 
 建議以一般使用者權限執行轉換，並使用非共用且只有可信使用者可寫入的輸出目錄。
 
@@ -42,8 +42,10 @@ pdfword 可在 Windows x64 離線批次轉換 PDF。這一版改善表單、漸�
 | 新增的轉換內容 | 通過。以自製的 PDF 和 v2.3.0 對照，確認表單欄位、密碼欄位、漸層與粗線條圖形的改變。漸層只試了類型 1。 |
 | 既有檔案 | 通過。27 份測試 PDF 的 DOCX、ODT、Markdown 與 TXT，和 v2.3.0 的輸出逐位元組相同。 |
 | 封裝內容 | 通過。MSI 與 ZIP 內的檔案相同，版本與授權聲明正確，升級設定和 v2.3.0 的 MSI 相同。 |
+| MSI 升級 | 通過。使用者已由 v2.3.0 升級，結果正常。 |
+| 圖形介面與轉檔 | 通過。使用者在升級後手動確認，介面與轉檔都正常。 |
 
-未驗收的項目：MSI 實際升級、圖形介面、解除安裝與 exFAT 隨身碟。
+未驗收的項目：解除安裝與 exFAT 隨身碟。
 
 `cargo audit` 列出 4 則漏洞：zbus 5.19.0 的 [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html)、[RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html) 與 [RUSTSEC-2026-0752](https://rustsec.org/advisories/RUSTSEC-2026-0752.html)，以及 zvariant 5.15.1 的 [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html)。Windows 版不含這兩個套件。這一版沒有進行完整的安全審查。
 
@@ -68,7 +70,7 @@ Known limitations:
 - OCR is not included. Scanned PDFs produce images only, and no TXT file.
 - Tables with many small cells, such as credit card application forms, may not be fully reproduced. Check them against the original.
 
-Other limitations are the same as in v2.3.0. See the [v2.3.0 release notes](RELEASE-v2.3.0.md).
+Other limitations are the same as in v2.3.0. See the [v2.3.0 release notes](https://github.com/Kaido-MSVC/pdfword/releases/tag/v2.3.0).
 
 Run conversions as a standard user and use a non-shared output directory writable only by trusted users.
 
@@ -89,7 +91,9 @@ Tested on Windows 11 on 2027-01-01.
 | New conversion behavior | Passed. Form fields, password fields, gradients, and graphics with thick lines were compared with v2.3.0 using purpose-made PDFs. Only gradient type 1 was tried. |
 | Existing files | Passed. DOCX, ODT, Markdown, and TXT output for 27 test PDFs is byte-for-byte identical to v2.3.0. |
 | Package contents | Passed. The MSI and ZIP contain the same files, the version and license notices are correct, and the upgrade settings match the v2.3.0 MSI. |
+| MSI upgrade | Passed. The user upgraded from v2.3.0 without problems. |
+| GUI and conversion | Passed. The user checked both manually after upgrading. |
 
-Not tested: an actual MSI upgrade, the GUI, uninstalling, and exFAT drives.
+Not tested: uninstalling and exFAT drives.
 
 `cargo audit` reports 4 vulnerabilities: [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html), [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html), and [RUSTSEC-2026-0752](https://rustsec.org/advisories/RUSTSEC-2026-0752.html) in zbus 5.19.0, and [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html) in zvariant 5.15.1. The Windows version does not include these packages. No full security review was performed for this version.
