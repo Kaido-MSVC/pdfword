@@ -40,7 +40,7 @@ use generated_ui::{AppWindow, FileRow};
 const LICENSES: &str = concat!(
     "\
 Slint 1.19.1 — Slint Royalty-free License 2.0
-stardust-sea-pdf 1.0.0-rc.1（PDF 解析與 DOCX、ODT、Markdown、TXT 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
+stardust-sea-pdf 1.0.0-rc.2（PDF 解析與 DOCX、ODT、Markdown、TXT 輸出）— MIT；內含 jpeg-decoder 0.3.2（MIT / Apache-2.0）、\
 jpeg-encoder 0.6.1（MIT / Apache-2.0 及 IJG）、Adobe 字型度量與文字對照資料（聲明見下方）
 This software is based in part on the work of the Independent JPEG Group.
 rayon 1.12.0 — MIT / Apache-2.0
